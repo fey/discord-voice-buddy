@@ -190,6 +190,9 @@ client.on(Events.MessageCreate, async (message) => {
   } else if (command === '!выйди' || command === '!leave') {
     getVoiceConnection(message.guild.id)?.destroy();
     await message.reply('Пока!');
+  } else if (command === '!расход' || command === '!spend') {
+    const res = await fetch(`${SERVER}/spend`);
+    await message.reply(await res.text());
   } else if (command === '!забудь' || command === '!reset') {
     await fetch(`${SERVER}/forget?user_id=${message.author.id}`, { method: 'POST' });
     await message.reply('Всё, начинаем с чистого листа.');

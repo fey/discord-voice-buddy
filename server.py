@@ -16,7 +16,7 @@ from urllib.parse import quote
 from aiohttp import web
 from dotenv import load_dotenv
 
-from voice import ensure_cuda_libs, Pipeline
+from voice import ensure_cuda_libs, Pipeline, spend_summary
 
 load_dotenv()
 if os.getenv("WHISPER_DEVICE", "cpu") == "cuda":
@@ -61,12 +61,16 @@ async def forget(request: web.Request) -> web.Response:
     return web.Response(status=204)
 
 
+async def spend(_request: web.Request) -> web.Response:
+    return web.Response(text=spend_summary() + "\n")
+
+
 def main() -> None:
     global pipeline
     log.info("гружу модели…")
     pipeline = Pipeline()
     app = web.Application(client_max_size=50 * 1024 * 1024)
-    app.add_routes([web.post("/turn", turn), web.post("/forget", forget)])
+    app.add_routes([web.post("/turn", turn), web.post("/forget", forget), web.get("/spend", spend)])
     port = int(os.getenv("VOICE_SERVER_PORT", "8765"))
     web.run_app(app, host="127.0.0.1", port=port)
 

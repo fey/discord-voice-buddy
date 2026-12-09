@@ -150,6 +150,7 @@ class Brain:
             system=self.persona,
             messages=history,
         )
+        _record_spend(self.model, response.usage)
         if response.stop_reason == "refusal":
             return "Об этом я, пожалуй, промолчу."
         return "".join(b.text for b in response.content if b.type == "text").strip()
@@ -173,6 +174,48 @@ class Brain:
 
     def forget(self, user_id: int) -> None:
         self.histories.pop(user_id, None)
+
+
+# Цена за миллион токенов (вход, выход) у OpenCode Console, совпадает с ценой Anthropic.
+# У Haiku 5.5 она действует для запросов до 100K токенов, реплики бота намного короче.
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}
+SPEND_LOG = Path("out/spend.jsonl")
+
+
+def _record_spend(model: str, usage) -> None:
+    """Пишет токены и цену каждого ответа в out/spend.jsonl, итог считает spend_summary()."""
+    import json
+    from datetime import datetime
+
+    price_in, price_out = PRICES.get(model, (0.0, 0.0))
+    cost = (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000
+    SPEND_LOG.parent.mkdir(exist_ok=True)
+    with SPEND_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({
+            "time": datetime.now().isoformat(timespec="seconds"), "model": model,
+            "input": usage.input_tokens, "output": usage.output_tokens, "usd": round(cost, 8),
+        }) + "\n")
+    log.info("стоимость ответа $%.6f (%d вход, %d выход)", cost, usage.input_tokens, usage.output_tokens)
+
+
+def spend_summary() -> str:
+    import json
+    from collections import defaultdict
+    from datetime import date
+
+    if not SPEND_LOG.exists():
+        return "Ответов через платную модель ещё не было."
+    rows = [json.loads(line) for line in SPEND_LOG.read_text(encoding="utf-8").splitlines() if line]
+    by_day: dict[str, list[float]] = defaultdict(lambda: [0, 0.0])
+    for r in rows:
+        day = by_day[r["time"][:10]]
+        day[0] += 1
+        day[1] += r["usd"]
+    lines = [f"{d}: {n} ответов, ${usd:.4f}" for d, (n, usd) in sorted(by_day.items())]
+    total = sum(r["usd"] for r in rows)
+    today = by_day.get(date.today().isoformat(), [0, 0.0])
+    lines.append(f"Сегодня ${today[1]:.4f}, всего ${total:.4f} за {len(rows)} ответов")
+    return "\n".join(lines)
 
 
 # --- подготовка текста к синтезу ------------------------------------------
