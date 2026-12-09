@@ -1,0 +1,74 @@
+amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Builtins.pkl"
+
+// Быстрые проверки: на коммит по изменённым файлам.
+local fast = new Mapping<String, Step> {
+    ["betterleaks"] = Builtins.betterleaks
+    ["ruff"] = Builtins.ruff
+    ["ruff_format"] = Builtins.ruff_format
+    ["oxlint"] {
+        glob = List("voice-bot/*.js", "voice-bot/.oxlintrc.json")
+        check = "npm run --silent --prefix voice-bot lint"
+    }
+    ["oxfmt"] {
+        glob = List("voice-bot/*.js", "voice-bot/*.json", "voice-bot/.*.json")
+        exclude = List("voice-bot/package-lock.json")
+        check = "npm run --silent --prefix voice-bot format:check"
+        fix = "npm run --silent --prefix voice-bot format"
+    }
+    ["jactionlint"] = Builtins.jactionlint
+    ["agnix"] {
+        glob = List("AGENTS.md", "CLAUDE.md", ".claude/**", ".agents/**")
+        check = "agnix --strict ."
+    }
+}
+
+// Проверки всего проекта: на push, в `mise run check` и в CI.
+local all = (fast) {
+    ["ty"] {
+        glob = List("**/*.py", "pyproject.toml")
+        check = "ty check --error-on-warning"
+    }
+    // B614/B615 (torch.load и скачивание с Hugging Face без закреплённой версии) — то, чего нет в Ruff S.
+    ["bandit"] {
+        glob = List("**/*.py")
+        check = "bandit -q -t B614,B615 {{ files }}"
+    }
+    ["deptry"] {
+        glob = List("**/*.py", "pyproject.toml", "uv.lock")
+        check = "deptry ."
+    }
+    ["knip"] {
+        glob = List("voice-bot/**")
+        check = "npm run --silent --prefix voice-bot knip"
+    }
+    ["easement"] {
+        glob = List("**/*.py", "voice-bot/*.js", "easement.yml", "pyproject.toml", "voice-bot/package.json")
+        check = "easement check"
+    }
+}
+
+hooks {
+    ["pre-commit"] {
+        fix = true
+        stash = "git"
+        steps = fast
+    }
+    ["commit-msg"] {
+        steps {
+            ["commitlint"] {
+                check = "commitlint --edit {{ commit_msg_file }}"
+            }
+        }
+    }
+    ["pre-push"] {
+        steps = all
+    }
+    ["check"] {
+        steps = all
+    }
+    ["fix"] {
+        fix = true
+        steps = all
+    }
+}

@@ -8,15 +8,45 @@ uv = "0.13.13"
 "github:mokevnin/easement" = "0.11.3"
 "npm:@sourcegraph/scip-python" = "0.6.8"
 "npm:@sourcegraph/scip-typescript" = "0.6.2"
+# git-хуки и их конфиг
+hk = "2.16.0"
+pkl = "0.33.1"
+# проверки, которые не зависят от языка проекта
+betterleaks = "1.10.1"
+osv-scanner = "2.7.1"
+jactionlint = "2.7.1"
+"github:agent-sh/agnix" = "0.65.1"
+"npm:@commitlint/cli" = "21.3.0"
 
 [env]
 # Окружение uv: инструменты из dev-группы и индексатор easement видят пакеты проекта.
 _.python.venv = { path = ".venv" }
 
 [tasks.setup]
-description = "Поставить зависимости Python и бота"
-run = ["uv sync --frozen", "npm ci --prefix voice-bot"]
+description = "Поставить зависимости Python и бота, включить git-хуки"
+run = ["uv sync --frozen", "npm ci --prefix voice-bot", "hk install --mise"]
 
 [tasks.check]
 description = "Все проверки, тот же набор, что в CI"
-run = "easement check"
+run = "hk check --all"
+
+[tasks.fix]
+description = "Безопасные автоисправления: форматирование и исправимые замечания линтеров"
+run = "hk fix --all"
+
+[tasks.audit]
+description = "Известные уязвимости в зависимостях Python и бота"
+run = "osv-scanner scan source -L uv.lock -L voice-bot/package-lock.json"
+
+[tasks."start:server"]
+description = "Python-контур (распознавание, модель, синтез) на 127.0.0.1:$VOICE_SERVER_PORT"
+run = "uv run python server.py"
+
+[tasks."start:bot"]
+description = "Бот в голосовом канале"
+dir = "voice-bot"
+run = "npm start"
+
+[tasks.start]
+description = "Запустить сервер и бота вместе, Ctrl+C останавливает оба"
+depends = ["start:server", "start:bot"]
