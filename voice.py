@@ -1,0 +1,196 @@
+"""Голосовой контур: распознавание (faster-whisper) -> LLM (Ollama) -> синтез (Piper) -> OGG/Opus.
+
+Модуль не знает про Discord, поэтому его можно гонять из консоли:
+
+    uv run python voice.py путь/к/голосовому.ogg
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import requests
+from num2words import num2words
+
+log = logging.getLogger("voice")
+
+
+# --- распознавание ---------------------------------------------------------
+
+
+class Recognizer:
+    def __init__(self, model: str, device: str):
+        from faster_whisper import WhisperModel
+
+        try:
+            self.model = WhisperModel(model, device=device, compute_type="int8_float16" if device == "cuda" else "int8")
+            # прогрев: на CUDA ошибка библиотек вылезает только при первом вызове
+            list(self.model.transcribe(np.zeros(16000, dtype=np.float32), language="ru")[0])
+            log.info("Whisper %s на %s", model, device)
+        except Exception as e:  # noqa: BLE001
+            if device == "cpu":
+                raise
+            log.warning("Whisper на %s не поднялся (%s), переключаюсь на cpu", device, e)
+            self.model = WhisperModel(model, device="cpu", compute_type="int8")
+
+    def transcribe(self, path: str | Path) -> str:
+        # декодируем ffmpeg'ом в 16 кГц моно: встроенный в faster-whisper PyAV капризен к версиям
+        raw = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"],
+            capture_output=True,
+            check=True,
+        ).stdout
+        audio = np.frombuffer(raw, dtype=np.float32)
+        segments, _info = self.model.transcribe(audio, language="ru", vad_filter=True)
+        return " ".join(s.text.strip() for s in segments).strip()
+
+
+# --- модель ----------------------------------------------------------------
+
+
+@dataclass
+class Brain:
+    url: str
+    model: str
+    persona: str
+    history_turns: int = 10
+    histories: dict[int, list[dict]] = field(default_factory=dict)
+
+    def reply(self, user_id: int, user_name: str, text: str) -> str:
+        history = self.histories.setdefault(user_id, [])
+        history.append({"role": "user", "content": f"{user_name}: {text}"})
+        del history[: -self.history_turns * 2]
+        resp = requests.post(
+            f"{self.url}/api/chat",
+            json={
+                "model": self.model,
+                "messages": [{"role": "system", "content": self.persona}, *history],
+                "stream": False,
+                "think": False,
+                "options": {"temperature": 0.8, "num_predict": 200},
+            },
+            timeout=120,
+        )
+        resp.raise_for_status()
+        answer = resp.json()["message"]["content"].strip()
+        history.append({"role": "assistant", "content": answer})
+        return answer
+
+    def forget(self, user_id: int) -> None:
+        self.histories.pop(user_id, None)
+
+
+# --- подготовка текста к синтезу ------------------------------------------
+
+_EMOJI = re.compile("[\U0001f000-\U0001faff☀-➿️]")
+
+
+def normalize(text: str) -> str:
+    """Piper не читает цифры и разметку, поэтому превращаем их в слова и убираем."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    text = _EMOJI.sub("", text)
+    text = re.sub(r"[*_#`>~|]", "", text)
+    text = re.sub(r"(\d+)\s*%", lambda m: num2words(int(m.group(1)), lang="ru") + " процентов", text)
+    text = text.replace("+", " плюс ").replace("=", " равно ").replace("—", ",")
+    text = re.sub(r"\d+", lambda m: num2words(int(m.group(0)), lang="ru"), text)
+    text = re.sub(r"\s+", " ", text)
+    return re.sub(r"\s+([,.!?])", r"\1", text).strip()
+
+
+# --- синтез ----------------------------------------------------------------
+
+
+class Speaker:
+    def __init__(self, voice_path: str):
+        from piper import PiperVoice
+
+        self.voice = PiperVoice.load(voice_path)
+        self.sample_rate = self.voice.config.sample_rate
+
+    def synth(self, text: str) -> np.ndarray:
+        chunks = list(self.voice.synthesize(text))
+        if not chunks:
+            return np.zeros(0, dtype=np.int16)
+        return np.concatenate([np.frombuffer(c.audio_int16_bytes, dtype=np.int16) for c in chunks])
+
+
+# --- упаковка в голосовое сообщение Discord --------------------------------
+
+
+@dataclass
+class VoiceNote:
+    ogg: bytes
+    duration: float
+    waveform: str  # base64, до 256 значений громкости 0..255
+
+
+def to_voice_note(pcm: np.ndarray, sample_rate: int) -> VoiceNote:
+    """Discord принимает голосовое как OGG/Opus с длительностью и формой волны."""
+    ogg = subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error",
+            "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+            "-c:a", "libopus", "-b:a", "48k", "-ar", "48000", "-f", "ogg", "pipe:1",
+        ],
+        input=pcm.tobytes(),
+        capture_output=True,
+        check=True,
+    ).stdout
+    samples = np.abs(pcm.astype(np.float32))
+    buckets = np.array_split(samples, min(256, max(1, len(samples))))
+    peaks = np.array([b.max() if len(b) else 0 for b in buckets])
+    peaks = (peaks / max(peaks.max(), 1) * 255).astype(np.uint8)
+    return VoiceNote(ogg, len(pcm) / sample_rate, base64.b64encode(peaks.tobytes()).decode())
+
+
+# --- весь контур -----------------------------------------------------------
+
+
+class Pipeline:
+    def __init__(self) -> None:
+        self.recognizer = Recognizer(os.getenv("WHISPER_MODEL", "small"), os.getenv("WHISPER_DEVICE", "cuda"))
+        self.brain = Brain(
+            url=os.getenv("OLLAMA_URL", "http://localhost:11434"),
+            model=os.getenv("LLM_MODEL", "qwen3:4b-instruct"),
+            persona=os.getenv("PERSONA", "Ты дружелюбный собеседник. Отвечай коротко по-русски."),
+            history_turns=int(os.getenv("HISTORY_TURNS", "10")),
+        )
+        self.speaker = Speaker(os.getenv("PIPER_VOICE", "models/ru_RU-denis-medium.onnx"))
+
+    def answer(self, user_id: int, user_name: str, heard: str) -> tuple[str, VoiceNote]:
+        t0 = time.perf_counter()
+        text = self.brain.reply(user_id, user_name, heard)
+        t1 = time.perf_counter()
+        pcm = self.speaker.synth(normalize(text) or "Хм.")
+        note = to_voice_note(pcm, self.speaker.sample_rate)
+        t2 = time.perf_counter()
+        log.info("LLM %.1f с, синтез %.1f с, ответ %.1f с аудио", t1 - t0, t2 - t1, note.duration)
+        return text, note
+
+
+if __name__ == "__main__":
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    pipe = Pipeline()
+    if len(sys.argv) > 1:
+        heard = pipe.recognizer.transcribe(sys.argv[1])
+    else:
+        heard = "Привет! Как дела, что расскажешь?"
+    print(f"услышал: {heard}")
+    text, note = pipe.answer(0, "Тест", heard)
+    print(f"ответ:   {text}")
+    out = Path("out/reply.ogg")
+    out.parent.mkdir(exist_ok=True)
+    out.write_bytes(note.ogg)
+    print(f"аудио:   {out} ({note.duration:.1f} с)")
