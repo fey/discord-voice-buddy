@@ -265,7 +265,19 @@ process.on('SIGHUP', () => shutdown('SIGHUP'));
 
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
-  const command = message.content.trim().toLowerCase();
+  const text = message.content.trim();
+  const command = text.toLowerCase();
+  if (/^!(характер|persona)(\s|$)/i.test(text)) {
+    // характер общий на голосовой канал бота; без канала берём текстовый, чтобы команда тоже работала
+    const target = sessions.get(message.guild.id)?.channelId ?? message.channel.id;
+    const value = text.replace(/^!\S+\s*/, '');
+    const res = await fetch(`${SERVER}/persona?channel_id=${target}`, {
+      method: value ? 'POST' : 'GET',
+      body: value || undefined,
+    });
+    await message.reply(await res.text());
+    return;
+  }
   if (command === '!зайди' || command === '!join') {
     await join(message);
   } else if (command === '!выйди' || command === '!leave') {

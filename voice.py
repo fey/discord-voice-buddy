@@ -117,6 +117,48 @@ def _is_hallucination(text: str) -> bool:
 # --- модель ----------------------------------------------------------------
 
 
+class Personas:
+    """Характеры бота: файлы personas/<имя>.md и выбор на канал, который переживает перезапуск.
+
+    Канал может взять характер из файла или разовый текст прямо из чата (!характер ...).
+    """
+
+    def __init__(self, folder: str = "personas", state: str = "out/personas.json"):
+        self.folder = Path(folder)
+        self.state = Path(state)
+        self.default = os.getenv("PERSONA_NAME", "подруга")
+
+    def names(self) -> list[str]:
+        return sorted(p.stem for p in self.folder.glob("*.md"))
+
+    def _choices(self) -> dict[str, str]:
+        import json
+
+        try:
+            return json.loads(self.state.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def current(self, conversation_id: int) -> str:
+        return self._choices().get(str(conversation_id), self.default)
+
+    def choose(self, conversation_id: int, value: str) -> None:
+        import json
+
+        choices = self._choices()
+        choices[str(conversation_id)] = value
+        self.state.parent.mkdir(exist_ok=True)
+        self.state.write_text(json.dumps(choices, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def prompt(self, conversation_id: int, fallback: str) -> str:
+        choice = self.current(conversation_id)
+        path = self.folder / f"{choice}.md"
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+        # не имя файла, а разовый характер из чата; пустой выбор берёт PERSONA из .env
+        return choice if len(choice) > 20 else fallback
+
+
 @dataclass
 class Brain:
     url: str
@@ -124,6 +166,7 @@ class Brain:
     persona: str
     history_messages: int = 30
     histories: dict[int, list[dict]] = field(default_factory=dict)
+    personas: "Personas" = field(default_factory=lambda: Personas())
 
     # Дописывается к характеру: история общая на канал, и модель должна понимать, кто говорит
     GROUP_NOTE = (
@@ -133,6 +176,8 @@ class Brain:
     )
 
     def _open_turn(self, conversation_id: int, user_name: str, text: str) -> list[dict]:
+        # характер читается на каждой реплике: правка файла в personas/ работает без перезапуска
+        self._system_prompt = self.personas.prompt(conversation_id, self.persona) + self.GROUP_NOTE
         history = self.histories.setdefault(conversation_id, [])
         history.append({"role": "user", "content": f"{user_name}: {text}"})
         del history[: -self.history_messages]
@@ -178,7 +223,7 @@ class Brain:
         params = {
             "model": self.model,
             "max_tokens": int(os.getenv("LLM_MAX_TOKENS", "1000")),
-            "system": self.persona + self.GROUP_NOTE,
+            "system": self._system_prompt,
             "messages": history,
         }
         thinking = _thinking_config(self.model, os.getenv("LLM_THINKING", "off"))
@@ -234,7 +279,7 @@ class Brain:
         thinking = os.getenv("LLM_THINKING", "off")
         stream = self._openai_client().responses.create(
             model=self.model,
-            instructions=self.persona + self.GROUP_NOTE,
+            instructions=self._system_prompt,
             input=history,
             max_output_tokens=int(os.getenv("LLM_MAX_TOKENS", "1000")),
             reasoning={"effort": "none" if thinking == "off" else os.getenv("LLM_EFFORT", "low")},
@@ -251,7 +296,7 @@ class Brain:
         thinking = os.getenv("LLM_THINKING", "off")
         response = self._openai_client().responses.create(
             model=self.model,
-            instructions=self.persona + self.GROUP_NOTE,
+            instructions=self._system_prompt,
             input=history,
             max_output_tokens=int(os.getenv("LLM_MAX_TOKENS", "1000")),
             reasoning={"effort": "none" if thinking == "off" else os.getenv("LLM_EFFORT", "low")},
@@ -272,7 +317,7 @@ class Brain:
         params = {
             "model": self.model,
             "max_tokens": int(os.getenv("LLM_MAX_TOKENS", "1000")),
-            "messages": [{"role": "system", "content": self.persona + self.GROUP_NOTE}, *history],
+            "messages": [{"role": "system", "content": self._system_prompt}, *history],
         }
         # без размышлений kimi и glm отвечают за 2-3 с, с ними 6-35 с; часть моделей параметр не знает
         thinking = os.getenv("LLM_THINKING", "off")
@@ -295,7 +340,7 @@ class Brain:
             f"{self.url}/api/chat",
             json={
                 "model": self.model,
-                "messages": [{"role": "system", "content": self.persona + self.GROUP_NOTE}, *history],
+                "messages": [{"role": "system", "content": self._system_prompt}, *history],
                 "stream": False,
                 # Ollama выгружает модель после 5 минут простоя, и первый ответ после паузы ждал загрузку
                 "keep_alive": -1,

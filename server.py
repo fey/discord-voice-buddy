@@ -100,6 +100,20 @@ async def forget(request: web.Request) -> web.Response:
     return web.Response(status=204)
 
 
+async def persona(request: web.Request) -> web.Response:
+    """GET показывает характер канала и список файлов, POST с текстом в теле переключает его."""
+    assert pipeline is not None
+    personas = pipeline.brain.personas
+    conversation_id = int(request.query.get("channel_id") or request.query.get("user_id", "0"))
+    if request.method == "POST":
+        value = (await request.text()).strip()
+        if value:
+            personas.choose(conversation_id, value)
+    current = personas.current(conversation_id)
+    shown = current if current in personas.names() else f"свой: «{current[:120]}»"
+    return web.Response(text=f"Сейчас характер: {shown}\nЕсть файлы: {', '.join(personas.names())}\n")
+
+
 async def spend(_request: web.Request) -> web.Response:
     return web.Response(text=spend_summary() + "\n")
 
@@ -109,7 +123,7 @@ def main() -> None:
     log.info("гружу модели…")
     pipeline = Pipeline()
     app = web.Application(client_max_size=50 * 1024 * 1024)
-    app.add_routes([web.post("/turn", turn), web.post("/forget", forget), web.get("/spend", spend)])
+    app.add_routes([web.post("/turn", turn), web.post("/forget", forget), web.get("/spend", spend), web.get("/persona", persona), web.post("/persona", persona)])
     port = int(os.getenv("VOICE_SERVER_PORT", "8765"))
     web.run_app(app, host="127.0.0.1", port=port)
 
