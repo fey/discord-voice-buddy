@@ -116,14 +116,15 @@ async def on_message(message: discord.Message) -> None:
             with tempfile.NamedTemporaryFile(
                 suffix=Path(attachment.filename).suffix or ".ogg"
             ) as f:
-                await attachment.save(f.name)
+                await attachment.save(Path(f.name))
                 heard = await asyncio.to_thread(pipeline.recognizer.transcribe, f.name)
             log.info("%s сказал: %s", user.display_name, heard)
             if not heard:
                 await message.reply("Не расслышал, повтори, пожалуйста.")
                 return
         else:
-            heard = message.clean_content.replace(f"@{client.user.display_name}", "").strip()
+            me = client.user.display_name if client.user else ""
+            heard = message.clean_content.replace(f"@{me}", "").strip()
             if not heard:
                 return
             log.info("%s написал: %s", user.display_name, heard)

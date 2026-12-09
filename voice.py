@@ -16,6 +16,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import requests
@@ -342,7 +343,7 @@ class Brain:
             )
         import openai
 
-        params = {
+        params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": int(os.getenv("LLM_MAX_TOKENS", "1000")),
             "messages": [{"role": "system", "content": self._system_prompt}, *history],
@@ -516,6 +517,7 @@ class SileroSpeaker:
 
     def __init__(self, speaker: str):
         import torch
+        import torch.package
 
         torch.set_num_threads(int(os.getenv("SILERO_THREADS", "4")))
         path = Path.home() / f".cache/silero/{self.MODEL}.pt"

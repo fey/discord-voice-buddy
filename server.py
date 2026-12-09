@@ -29,7 +29,7 @@ PIPELINE = web.AppKey("pipeline", Pipeline)
 lock = asyncio.Lock()  # модели на одной машине, ходы идут по очереди
 
 
-async def turn(request: web.Request) -> web.Response:
+async def turn(request: web.Request) -> web.StreamResponse:
     pipeline = request.app[PIPELINE]
     # история общая на голосовой канал; без channel_id разговор идёт один на один
     conversation_id = int(request.query.get("channel_id") or request.query.get("user_id", "0"))
@@ -105,6 +105,9 @@ async def stream_turn(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
+    stdin, stdout = ffmpeg.stdin, ffmpeg.stdout
+    if stdin is None or stdout is None:
+        raise RuntimeError("ffmpeg запущен без каналов stdin/stdout")
     loop = asyncio.get_running_loop()
     chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
 
@@ -119,12 +122,12 @@ async def stream_turn(
 
     async def feed() -> None:
         while (chunk := await chunks.get()) is not None:
-            ffmpeg.stdin.write(chunk)
-            await ffmpeg.stdin.drain()
-        ffmpeg.stdin.close()
+            stdin.write(chunk)
+            await stdin.drain()
+        stdin.close()
 
     async def pump() -> None:
-        while data := await ffmpeg.stdout.read(4096):
+        while data := await stdout.read(4096):
             await response.write(data)
 
     await asyncio.gather(asyncio.to_thread(produce), feed(), pump())
