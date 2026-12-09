@@ -132,14 +132,36 @@ class Brain:
         " Свой ответ не начинай с имени или подписи."
     )
 
-    def reply(self, conversation_id: int, user_name: str, text: str) -> str:
-        """conversation_id это голосовой канал (общая история) или собеседник в личке."""
+    def _open_turn(self, conversation_id: int, user_name: str, text: str) -> list[dict]:
         history = self.histories.setdefault(conversation_id, [])
         history.append({"role": "user", "content": f"{user_name}: {text}"})
         del history[: -self.history_messages]
         # обрезка могла оставить первым ответ бота, а диалог для модели начинается с реплики человека
         while history and history[0]["role"] != "user":
             history.pop(0)
+        return history
+
+    def stream_reply(self, conversation_id: int, user_name: str, text: str):
+        """Отдаёт ответ кусками по мере генерации, чтобы озвучка началась с первого предложения."""
+        history = self._open_turn(conversation_id, user_name, text)
+        parts: list[str] = []
+        try:
+            if self.model.startswith("gpt-"):
+                deltas = self._stream_opencode_responses(history)
+            elif self.model.startswith("claude-"):
+                deltas = self._stream_claude(history)
+            else:  # остальные провайдеры отдают ответ целиком одним куском
+                deltas = iter([self._ask_ollama(history) if ":" in self.model else self._ask_opencode_openai(history)])
+            for delta in deltas:
+                parts.append(delta)
+                yield delta
+        finally:
+            answer = re.sub(r"^\s*(бот|ассистент|assistant)\s*:\s*", "", "".join(parts).strip(), flags=re.I)
+            history.append({"role": "assistant", "content": answer or "…"})
+
+    def reply(self, conversation_id: int, user_name: str, text: str) -> str:
+        """conversation_id это голосовой канал (общая история) или собеседник в личке."""
+        history = self._open_turn(conversation_id, user_name, text)
         if self.model.startswith("claude-"):
             answer = self._ask_claude(history)
         elif self.model.startswith("gpt-"):  # GPT консоль отдаёт только через Responses API
@@ -152,6 +174,37 @@ class Brain:
         history.append({"role": "assistant", "content": answer})
         return answer
 
+    def _claude_params(self, history: list[dict]) -> dict:
+        params = {
+            "model": self.model,
+            "max_tokens": int(os.getenv("LLM_MAX_TOKENS", "1000")),
+            "system": self.persona + self.GROUP_NOTE,
+            "messages": history,
+        }
+        thinking = _thinking_config(self.model, os.getenv("LLM_THINKING", "off"))
+        if thinking:
+            params["thinking"] = thinking
+        effort = os.getenv("LLM_EFFORT", "low")
+        if effort:
+            params["output_config"] = {"effort": effort}
+        return params
+
+    def _stream_claude(self, history: list[dict]):
+        self._claude_client()
+        with self._claude.messages.stream(**self._claude_params(history)) as stream:
+            yield from stream.text_stream
+            final = stream.get_final_message()
+        _record_spend(self.model, final.usage)
+
+    def _claude_client(self):
+        import anthropic
+
+        if not hasattr(self, "_claude"):
+            self._claude = anthropic.Anthropic(
+                api_key=os.environ["OPENCODE_API_KEY"],
+                base_url=os.getenv("CLAUDE_BASE_URL", "https://opencode.ai/inference/anthropic"),
+            )
+
     def _ask_claude(self, history: list[dict]) -> str:
         """Claude через OpenCode Console: тот же Messages API, что у Anthropic, другой адрес и ключ."""
         import anthropic
@@ -161,20 +214,7 @@ class Brain:
                 api_key=os.environ["OPENCODE_API_KEY"],
                 base_url=os.getenv("CLAUDE_BASE_URL", "https://opencode.ai/inference/anthropic"),
             )
-        extra = {}
-        thinking = _thinking_config(self.model, os.getenv("LLM_THINKING", "off"))
-        if thinking:
-            extra["thinking"] = thinking
-        effort = os.getenv("LLM_EFFORT", "low")
-        if effort:
-            extra["output_config"] = {"effort": effort}
-        response = self._claude.messages.create(
-            model=self.model,
-            max_tokens=int(os.getenv("LLM_MAX_TOKENS", "1000")),
-            system=self.persona + self.GROUP_NOTE,
-            messages=history,
-            **extra,
-        )
+        response = self._claude.messages.create(**self._claude_params(history))
         _record_spend(self.model, response.usage)
         if response.stop_reason == "refusal":
             return "Об этом я, пожалуй, промолчу."
@@ -189,6 +229,22 @@ class Brain:
                 base_url=os.getenv("OPENAI_BASE_URL", "https://opencode.ai/inference/openai/v1"),
             )
         return self._openai
+
+    def _stream_opencode_responses(self, history: list[dict]):
+        thinking = os.getenv("LLM_THINKING", "off")
+        stream = self._openai_client().responses.create(
+            model=self.model,
+            instructions=self.persona + self.GROUP_NOTE,
+            input=history,
+            max_output_tokens=int(os.getenv("LLM_MAX_TOKENS", "1000")),
+            reasoning={"effort": "none" if thinking == "off" else os.getenv("LLM_EFFORT", "low")},
+            stream=True,
+        )
+        for event in stream:
+            if event.type == "response.output_text.delta":
+                yield event.delta
+            elif event.type == "response.completed":
+                _record_spend(self.model, event.response.usage)
 
     def _ask_opencode_responses(self, history: list[dict]) -> str:
         """gpt-6-luna и другие GPT. Без размышлений Luna отвечает за ~1 с, с ними до 5 с."""
@@ -438,6 +494,36 @@ class Pipeline:
             history_messages=int(os.getenv("HISTORY_MESSAGES", "30")),
         )
         self.speaker = make_speaker()
+
+    def stream_answer(self, conversation_id: int, user_name: str, heard: str):
+        """Отдаёт PCM по предложениям: первое озвучивается, пока модель пишет следующие."""
+        t0 = time.perf_counter()
+        first_audio = None
+        buffer = ""
+        pause = np.zeros(int(self.speaker.sample_rate * 0.12), dtype=np.int16)
+
+        def speak(sentence: str):
+            nonlocal first_audio
+            pcm = self.speaker.synth(normalize(sentence))
+            if len(pcm):
+                if first_audio is None:
+                    first_audio = time.perf_counter() - t0
+                yield pcm
+                yield pause
+
+        for delta in self.brain.stream_reply(conversation_id, user_name, heard):
+            buffer += delta
+            # режем по концу предложения; слишком короткий кусок («Ага.») склеиваем со следующим
+            cut = None
+            for m in re.finditer(r"[.!?…]+[»\")]*\s", buffer):
+                if m.end() >= 15:
+                    cut = m.end()
+            if cut:
+                yield from speak(buffer[:cut])
+                buffer = buffer[cut:]
+        if buffer.strip():
+            yield from speak(buffer)
+        log.info("первый звук через %.1f с, весь ответ %.1f с", first_audio or 0, time.perf_counter() - t0)
 
     def answer(self, conversation_id: int, user_name: str, heard: str) -> tuple[str, VoiceNote]:
         t0 = time.perf_counter()

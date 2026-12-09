@@ -47,13 +47,51 @@ async def turn(request: web.Request) -> web.Response:
         if len(heard) < 2:
             return web.Response(status=204)
         log.info("%s сказал: %s", name, heard)
-        text, note = await asyncio.to_thread(pipeline.answer, conversation_id, name, heard)
-    log.info("ответ %s: %s", name, text)
-    return web.Response(
-        body=note.ogg,
-        content_type="audio/ogg",
-        headers={"X-Heard": quote(heard), "X-Answer": quote(text)},
+        response = web.StreamResponse(headers={"Content-Type": "audio/ogg", "X-Heard": quote(heard)})
+        await response.prepare(request)
+        await stream_turn(response, conversation_id, name, heard)
+    answer = pipeline.brain.histories.get(conversation_id, [{}])[-1].get("content", "")
+    log.info("ответ %s: %s", name, answer)
+    return response
+
+
+async def stream_turn(response: web.StreamResponse, conversation_id: int, name: str, heard: str) -> None:
+    """Модель и синтез работают в потоке, ffmpeg на лету кодирует звук в Ogg/Opus, страницы сразу уходят боту."""
+    speed = float(os.getenv("TTS_SPEED", "1.0"))
+    tempo = ["-af", f"atempo={speed}"] if speed != 1.0 else []
+    ffmpeg = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-loglevel", "error",
+        "-f", "s16le", "-ar", str(pipeline.speaker.sample_rate), "-ac", "1", "-i", "pipe:0", *tempo,
+        "-c:a", "libopus", "-b:a", "48k", "-ar", "48000",
+        # мелкие страницы Ogg и сброс после каждого пакета, иначе ffmpeg копит звук по секунде
+        "-f", "ogg", "-page_duration", "20000", "-flush_packets", "1", "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
+    loop = asyncio.get_running_loop()
+    chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+    def produce() -> None:
+        try:
+            for pcm in pipeline.stream_answer(conversation_id, name, heard):
+                loop.call_soon_threadsafe(chunks.put_nowait, pcm.tobytes())
+        except Exception:
+            log.exception("ответ оборвался")
+        finally:
+            loop.call_soon_threadsafe(chunks.put_nowait, None)
+
+    async def feed() -> None:
+        while (chunk := await chunks.get()) is not None:
+            ffmpeg.stdin.write(chunk)
+            await ffmpeg.stdin.drain()
+        ffmpeg.stdin.close()
+
+    async def pump() -> None:
+        while data := await ffmpeg.stdout.read(4096):
+            await response.write(data)
+
+    await asyncio.gather(asyncio.to_thread(produce), feed(), pump())
+    await ffmpeg.wait()
+    await response.write_eof()
 
 
 async def forget(request: web.Request) -> web.Response:

@@ -27,12 +27,25 @@ import prism from 'prism-media';
 const TOKEN = process.env.DISCORD_TOKEN;
 const SERVER = `http://127.0.0.1:${process.env.VOICE_SERVER_PORT ?? 8765}`;
 // сколько тишины считать концом фразы
-const SILENCE_MS = Number(process.env.VOICE_SILENCE_MS ?? 800);
+const SILENCE_MS = Number(process.env.VOICE_SILENCE_MS ?? 600);
 // фразы короче этого считаем шумом: кашель, щелчок, «м-м»
 const MIN_SPEECH_MS = 400;
 // фраза длиннее этого обрезается: открытый микрофон без паузы иначе держит очередь минутами
 const MAX_SPEECH_MS = Number(process.env.VOICE_MAX_SPEECH_MS ?? 15_000);
 const BYTES_PER_MS = (48000 * 2 * 2) / 1000; // s16le, 48 кГц, стерео
+// живая речь в логах шла с громкостью 95-1300, тихий мусор 0-30
+const MIN_RMS = Number(process.env.VOICE_MIN_RMS ?? 50);
+
+function rms(pcm) {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i + 1 < pcm.length; i += 8) {
+    const v = pcm.readInt16LE(i);
+    sum += v * v;
+    n += 1;
+  }
+  return n ? Math.sqrt(sum / n) : 0;
+}
 
 const client = new Client({
   intents: [
@@ -56,15 +69,16 @@ async function askBrain(channelId, userId, name, pcm) {
   if (res.status === 204) return null;
   if (!res.ok) throw new Error(`server.py ответил ${res.status}`);
   log(`${name}: ${decodeURIComponent(res.headers.get('x-heard') ?? '')}`);
-  log(`бот: ${decodeURIComponent(res.headers.get('x-answer') ?? '')}`);
-  return Buffer.from(await res.arrayBuffer());
+  // ответ идёт потоком: первое предложение играет, пока модель дописывает остальные
+  return Readable.fromWeb(res.body);
 }
 
 async function play(session, ogg) {
-  const resource = createAudioResource(Readable.from([ogg]), { inputType: StreamType.OggOpus });
+  const resource = createAudioResource(ogg, { inputType: StreamType.OggOpus });
   session.player.play(resource);
   try {
-    await entersState(session.player, AudioPlayerStatus.Playing, 5_000);
+    // первый звук ждёт ответа модели на первое предложение
+    await entersState(session.player, AudioPlayerStatus.Playing, 15_000);
     // ответ короткий; если проигрыватель не закончил за 30 с, он завис (например, бота отключили)
     await entersState(session.player, AudioPlayerStatus.Idle, 30_000);
   } catch {
@@ -120,6 +134,12 @@ function listen(session, guild, userId) {
 
   decoder.on('end', () => {
     const pcm = Buffer.concat(chunks);
+    const level = rms(pcm);
+    if (level < MIN_RMS) {
+      // почти тишина: щелчок, дыхание или звук до получения ключа шифрования
+      if (process.env.VOICE_DEBUG) log(`отбросил ${userId}: громкость ${level.toFixed(0)}`);
+      return;
+    }
     if (pcm.length < MIN_SPEECH_MS * BYTES_PER_MS) {
       if (process.env.VOICE_DEBUG) log(`отбросил ${userId}: ${(pcm.length / BYTES_PER_MS).toFixed(0)} мс звука после декодера`);
       return;
@@ -131,6 +151,7 @@ function listen(session, guild, userId) {
       // бот мог выйти из канала, пока фраза ждала очереди: тогда отвечать уже некому
       if (session.closed) return;
       const ogg = await askBrain(session.channelId, userId, name, pcm);
+      if (ogg && session.closed) ogg.destroy();
       if (ogg && !session.closed) await play(session, ogg);
     });
   });
