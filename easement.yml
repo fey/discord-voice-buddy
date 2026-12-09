@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mokevnin/easement/main/easement.schema.json
+# Архитектура проекта, см. «Архитектура» в AGENTS.md. Проверка: `easement check`.
+version: 1
+
+components:
+  pipeline: { in: voice.py }
+  server: { in: server.py }
+  bot: { in: bot.py }
+  voice-bot: { in: voice-bot }
+
+rules:
+  pipeline:
+    forbid_external: [discord, aiohttp]
+    because: >-
+      voice.py — весь контур без привязки к Discord и HTTP: вызывать его должны
+      server.py и bot.py, а не наоборот; работу с Discord и HTTP держи в них
+  server:
+    may_depend_on: [pipeline]
+    forbid_external: [discord]
+    because: >-
+      server.py — только HTTP-контракт для voice-bot поверх Pipeline из voice.py;
+      общее с bot.py выноси в voice.py, Discord здесь не нужен
+  bot:
+    may_depend_on: [pipeline]
+    because: >-
+      bot.py — отдельный режим голосовых сообщений поверх Pipeline из voice.py;
+      общее с server.py выноси в voice.py
+  voice-bot:
+    because: >-
+      voice-bot общается с Python-частью только по HTTP (server.py), код
+      Python-части не импортирует
+
+entry: [server.py, bot.py, voice.py, voice-bot/index.js]
+no_cycles: true
+strict: true
+
+# Запреты, которые код пока не использует: новое разрешение, отменившее их, провалит проверку.
+examples:
+  - { from: voice.py, to: server.py, expect: rejected }
+  - { from: voice.py, to: bot.py, expect: rejected }
+  - { from: server.py, to: bot.py, expect: rejected }
+  - { from: bot.py, to: server.py, expect: rejected }

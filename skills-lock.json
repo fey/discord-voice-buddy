@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "easement": {
+      "commit": "09f334e02b513378cfa88f603fcdc0b359ca9544",
+      "computedHash": "f603516b840df8470e071918b8053ecadcd35307bcc50f256ce8d269c11f385a",
+      "skillPath": "skills/easement/SKILL.md",
+      "source": "mokevnin/easement",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
