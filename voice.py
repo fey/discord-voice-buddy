@@ -83,7 +83,35 @@ class Recognizer:
             vad_parameters={"threshold": 0.35},
             condition_on_previous_text=False,
         )
-        return " ".join(s.text.strip() for s in segments).strip()
+        kept = []
+        for seg in segments:
+            text = seg.text.strip()
+            # на шуме Whisper выдаёт строки из субтитров, на которых учился
+            if not text or _is_hallucination(text):
+                log.info("отброшено как галлюцинация: %s", text)
+                continue
+            # сама модель считает, что речи тут нет, и не уверена в словах
+            if seg.no_speech_prob > 0.6 and seg.avg_logprob < -0.8:
+                log.info("отброшено как шум (no_speech %.2f): %s", seg.no_speech_prob, text)
+                continue
+            kept.append(text)
+        return " ".join(kept).strip()
+
+
+_HALLUCINATIONS = (
+    "продолжение следует",
+    "субтитры",
+    "спасибо за просмотр",
+    "подписывайтесь на канал",
+    "редактор субтитров",
+    "корректор",
+    "dimatorzok",
+)
+
+
+def _is_hallucination(text: str) -> bool:
+    low = text.lower()
+    return any(h in low for h in _HALLUCINATIONS)
 
 
 # --- модель ----------------------------------------------------------------
