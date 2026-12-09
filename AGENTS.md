@@ -7,18 +7,29 @@ Discord-бот, который сидит в голосовом канале, с
 ## Команды
 
 ```sh
-uv sync                                   # зависимости Python (3.12, torch с CPU-индекса)
-(cd voice-bot && npm install)             # зависимости бота на Node (Node 22+)
+mise install                              # инструменты из mise.toml: node, uv, линтеры, easement, hk
+mise run setup                            # uv sync, npm ci в voice-bot и git-хуки hk
+mise run check                            # все проверки, тот же набор, что в CI
+mise run fix                              # безопасные автоисправления (форматирование и т. п.)
 
+mise run start                            # server.py и voice-bot вместе (по отдельности: start:server, start:bot)
 uv run python server.py                   # Python-контур на 127.0.0.1:$VOICE_SERVER_PORT (8765)
 cd voice-bot && npm start                 # бот в голосовом канале, читает ../.env через --env-file
 uv run python bot.py                      # режим голосовых сообщений без голосового канала
 uv run python voice.py путь/к/файлу.ogg   # прогон контура без Discord, ответ в out/reply.ogg
 ```
 
-Тестов, линтеров и сборки нет. Проверка изменений — `voice.py` из консоли или живой прогон в Discord. `VOICE_DEBUG=1` включает подробные логи громкости и пакетов в обоих процессах и сохраняет последнюю фразу в `out/last_turn.raw`.
+Тестов нет: поведение проверяй через `voice.py` из консоли или живым прогоном в Discord. `VOICE_DEBUG=1` включает подробные логи громкости и пакетов в обоих процессах и сохраняет последнюю фразу в `out/last_turn.raw`.
 
 Нужны ffmpeg с libopus и, при `WHISPER_DEVICE=cuda`, видеокарта NVIDIA. Все настройки в `.env`, описание каждой переменной в `.env.example`; при добавлении новой переменной допиши её туда.
+
+## Проверки
+
+`mise run check` (`hk check --all`) запускает Ruff, ty, Bandit (B614/B615), deptry, Oxlint, oxfmt, Knip, easement, Betterleaks, agnix и jactionlint; конфиг шагов в `hk.pkl`, версии инструментов в `mise.toml`, Python-инструменты в dev-группе `pyproject.toml`. Хуки: на коммит быстрые проверки изменённых файлов и commitlint, на push — всё. CI (`.github/workflows/check.yml`) вызывает ту же команду, OSV-Scanner (`mise run audit`) идёт ещё и раз в неделю.
+
+- Изменение готово, только когда `mise run check` выходит с кодом 0.
+- Правила линтеров не отключай, чтобы пройти проверку. Исключение — узкое (файл и правило), с причиной в комментарии и только после согласия человека.
+- Используй скилл easement перед добавлением файла или импорта и когда `easement check` падает. Не меняй `easement.yml`, не пересоздавай baseline и не добавляй `easement:disable` без согласия человека.
 
 ## Архитектура
 

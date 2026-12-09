@@ -20,7 +20,8 @@ Discord (DAVE, Opus) → voice-bot (Node) → server.py (Python) → голос 
 
 ## Что нужно на машине
 
-- [uv](https://docs.astral.sh/uv/), Node 22 или новее, ffmpeg с libopus;
+- [mise](https://mise.jdx.dev): ставит Node, uv и инструменты проверок нужных версий из `mise.toml`; Python 3.12 ставит uv;
+- ffmpeg с libopus;
 - видеокарта NVIDIA для Whisper (без неё ставьте `WHISPER_DEVICE=cpu` и `WHISPER_MODEL=small`);
 - ключ [OpenCode Console](https://opencode.ai/console) для облачных моделей или [Ollama](https://ollama.com) для локальной.
 
@@ -37,11 +38,10 @@ Discord (DAVE, Opus) → voice-bot (Node) → server.py (Python) → голос 
 
 ```sh
 cp .env.example .env        # вписать DISCORD_TOKEN и OPENCODE_API_KEY
-uv sync
-(cd voice-bot && npm install)
+mise install                # Node, uv и инструменты проверок
+mise run setup              # зависимости Python и бота, git-хуки
 
-uv run python server.py                      # первый терминал
-cd voice-bot && npm start                    # второй терминал
+mise run start              # server.py и бот вместе; по отдельности: mise run start:server, mise run start:bot
 ```
 
 Зайди в голосовой канал и напиши в текстовом чате сервера `!зайди`. После перезапуска бот сам возвращается в канал, где сидел.
@@ -80,6 +80,10 @@ uv run python voice.py путь/к/голосовому.ogg
 ```
 
 Скрипт распознаёт файл, получает ответ модели и кладёт озвученный ответ в `out/reply.ogg`.
+
+## Проверки
+
+`mise run check` запускает все проверки: линтеры и форматтеры Python и JS, типы, зависимости, архитектуру (`easement.yml`) и поиск секретов. Тот же набор идёт в git-хуках и в CI. `mise run fix` применяет безопасные автоисправления, `mise run audit` ищет известные уязвимости в зависимостях.
 
 ## Логи и данные
 
