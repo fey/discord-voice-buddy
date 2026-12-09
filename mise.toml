@@ -1,0 +1,22 @@
+# Один набор инструментов для разработки, git-хуков и CI: `mise install`, `mise run setup`, затем `mise run check`.
+# Python ставит uv по .python-version, зависимости Python — uv.lock, бота — voice-bot/package-lock.json.
+min_version = "2026.11.3"
+
+[tools]
+node = "24"
+uv = "0.13.13"
+"github:mokevnin/easement" = "0.11.3"
+"npm:@sourcegraph/scip-python" = "0.6.8"
+"npm:@sourcegraph/scip-typescript" = "0.6.2"
+
+[env]
+# Окружение uv: инструменты из dev-группы и индексатор easement видят пакеты проекта.
+_.python.venv = { path = ".venv" }
+
+[tasks.setup]
+description = "Поставить зависимости Python и бота"
+run = ["uv sync --frozen", "npm ci --prefix voice-bot"]
+
+[tasks.check]
+description = "Все проверки, тот же набор, что в CI"
+run = "easement check"
