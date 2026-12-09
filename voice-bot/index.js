@@ -133,7 +133,10 @@ function listen(session, guild, userId) {
     }
   });
   decoder.on('error', () => {}); // битый пакет не повод ронять фразу
-  opus.on('error', (e) => log('приём оборвался:', e.message));
+  opus.on('error', (e) => {
+    log('приём оборвался:', e.message);
+    if (e.message.includes('DecryptionFailed')) rejoin(session, guild);
+  });
   opus.pipe(decoder);
 
   decoder.on('end', () => {
@@ -212,7 +215,7 @@ async function joinChannel(channel) {
     sessions.delete(channel.guild.id);
     session.player.stop(true);
     // при остановке процесса канал остаётся в файле, чтобы после запуска вернуться в него
-    if (!shuttingDown) saveChannel(channel.guild.id, null);
+    if (!shuttingDown && !session.rejoining) saveChannel(channel.guild.id, null);
     log('вышел из голосового канала');
   });
   connection.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -231,6 +234,28 @@ async function joinChannel(channel) {
 
   log(`зашёл в «${channel.name}»`);
   return session;
+}
+
+// когда клиент собеседника и бот по-разному считают, включено ли шифрование DAVE, звук
+// перестаёт доходить в обе стороны; лечится только новым соединением
+const REJOIN_COOLDOWN_MS = 30_000;
+const lastRejoin = new Map();
+
+async function rejoin(session, guild) {
+  if (session.rejoining || session.closed) return;
+  // если шифрование ломается сразу после перезахода, не дёргаем канал по кругу
+  if (Date.now() - (lastRejoin.get(guild.id) ?? 0) < REJOIN_COOLDOWN_MS) return;
+  lastRejoin.set(guild.id, Date.now());
+  session.rejoining = true;
+  // бота могли перетащить в другой канал: берём тот, где он сейчас
+  const channelId = session.connection.joinConfig.channelId ?? session.channelId;
+  const channel = guild.channels.cache.get(channelId);
+  log('шифрование с собеседником разъехалось, перезахожу в канал');
+  session.connection.destroy();
+  if (!channel || !(await joinChannel(channel))) {
+    log('перезайти не получилось');
+    saveChannel(guild.id, null);
+  }
 }
 
 async function join(message) {
