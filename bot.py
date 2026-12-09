@@ -16,9 +16,11 @@ import aiohttp
 import discord
 from dotenv import load_dotenv
 
-from voice import Pipeline, VoiceNote
+from voice import ensure_cuda_libs, Pipeline, VoiceNote
 
 load_dotenv()
+if os.getenv("WHISPER_DEVICE", "cpu") == "cuda":
+    ensure_cuda_libs()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("bot")
 

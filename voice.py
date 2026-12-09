@@ -24,6 +24,23 @@ from num2words import num2words
 log = logging.getLogger("voice")
 
 
+def ensure_cuda_libs() -> None:
+    """Whisper на видеокарте ищет libcublas и cuDNN через LD_LIBRARY_PATH.
+
+    Библиотеки стоят колёсами nvidia-* в окружении, а загрузчик читает переменную
+    только при старте процесса, поэтому процесс перезапускает сам себя с нужным путём.
+    """
+    import nvidia.cublas
+    import nvidia.cudnn
+
+    libs = [str(Path(next(iter(m.__path__))) / "lib") for m in (nvidia.cublas, nvidia.cudnn)]
+    current = os.environ.get("LD_LIBRARY_PATH", "")
+    if all(lib in current.split(":") for lib in libs):
+        return
+    os.environ["LD_LIBRARY_PATH"] = ":".join([*libs, current] if current else libs)
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
 # --- распознавание ---------------------------------------------------------
 
 
@@ -58,7 +75,14 @@ class Recognizer:
             check=True,
         ).stdout
         audio = np.frombuffer(raw, dtype=np.float32)
-        segments, _info = self.model.transcribe(audio, language="ru", vad_filter=True)
+        segments, _info = self.model.transcribe(
+            audio,
+            language="ru",
+            vad_filter=True,
+            # звук из Discord после шумоподавления тихий, порог 0.5 выкидывал целые фразы
+            vad_parameters={"threshold": 0.35},
+            condition_on_previous_text=False,
+        )
         return " ".join(s.text.strip() for s in segments).strip()
 
 
@@ -84,7 +108,7 @@ class Brain:
                 "messages": [{"role": "system", "content": self.persona}, *history],
                 "stream": False,
                 "think": False,
-                "options": {"temperature": 0.8, "num_predict": 200},
+                "options": {"temperature": 0.8, "num_predict": 120},
             },
             timeout=120,
         )

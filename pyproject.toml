@@ -12,6 +12,8 @@ dependencies = [
     "numpy>=1.26",
     "num2words>=0.5.13",
     "python-dotenv>=1.0",
+    "nvidia-cublas-cu12>=12.9.3.13",
+    "nvidia-cudnn-cu12>=9,<10",
 ]
 
 [tool.uv]

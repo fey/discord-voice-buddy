@@ -29,6 +29,8 @@ const SERVER = `http://127.0.0.1:${process.env.VOICE_SERVER_PORT ?? 8765}`;
 const SILENCE_MS = Number(process.env.VOICE_SILENCE_MS ?? 800);
 // фразы короче этого считаем шумом: кашель, щелчок, «м-м»
 const MIN_SPEECH_MS = 400;
+// фраза длиннее этого обрезается: открытый микрофон без паузы иначе держит очередь минутами
+const MAX_SPEECH_MS = Number(process.env.VOICE_MAX_SPEECH_MS ?? 15_000);
 const BYTES_PER_MS = (48000 * 2 * 2) / 1000; // s16le, 48 кГц, стерео
 
 const client = new Client({
@@ -71,6 +73,7 @@ function enqueue(session, task) {
 
 function listen(session, guild, userId) {
   const { receiver } = session.connection;
+  if (process.env.VOICE_DEBUG) log(`заговорил ${userId}, проигрыватель ${session.player.state.status}`);
   if (receiver.subscriptions.has(userId)) return;
   // пока бот говорит, он не слушает: иначе каждая реплика соседей прерывала бы ответ
   if (session.player.state.status !== AudioPlayerStatus.Idle) return;
@@ -80,14 +83,35 @@ function listen(session, guild, userId) {
   });
   const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
   const chunks = [];
-  decoder.on('data', (c) => chunks.push(c));
+  let packets = 0;
+  const started = Date.now();
+  opus.on('data', () => { packets += 1; });
+  opus.on('end', () => {
+    if (process.env.VOICE_DEBUG) log(`поток ${userId}: ${packets} пакетов за ${Date.now() - started} мс`);
+  });
+  let total = 0;
+  let cut = false;
+  decoder.on('data', (c) => {
+    if (cut) return;
+    chunks.push(c);
+    total += c.length;
+    if (total >= MAX_SPEECH_MS * BYTES_PER_MS) {
+      cut = true;
+      opus.unpipe(decoder);
+      decoder.end();
+      opus.destroy();
+    }
+  });
   decoder.on('error', () => {}); // битый пакет не повод ронять фразу
   opus.on('error', (e) => log('приём оборвался:', e.message));
   opus.pipe(decoder);
 
   decoder.on('end', () => {
     const pcm = Buffer.concat(chunks);
-    if (pcm.length < MIN_SPEECH_MS * BYTES_PER_MS) return;
+    if (pcm.length < MIN_SPEECH_MS * BYTES_PER_MS) {
+      if (process.env.VOICE_DEBUG) log(`отбросил ${userId}: ${(pcm.length / BYTES_PER_MS).toFixed(0)} мс звука после декодера`);
+      return;
+    }
     const member = guild.members.cache.get(userId);
     const name = member?.displayName ?? 'собеседник';
     log(`услышал ${name}, ${(pcm.length / BYTES_PER_MS / 1000).toFixed(1)} с`);

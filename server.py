@@ -16,9 +16,11 @@ from urllib.parse import quote
 from aiohttp import web
 from dotenv import load_dotenv
 
-from voice import Pipeline
+from voice import ensure_cuda_libs, Pipeline
 
 load_dotenv()
+if os.getenv("WHISPER_DEVICE", "cpu") == "cuda":
+    ensure_cuda_libs()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("server")
 
@@ -31,6 +33,14 @@ async def turn(request: web.Request) -> web.Response:
     user_id = int(request.query.get("user_id", "0"))
     name = request.query.get("name", "собеседник")
     pcm = await request.read()
+    if os.getenv("VOICE_DEBUG"):
+        import numpy as np
+
+        samples = np.frombuffer(pcm, dtype=np.int16)
+        rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2))) if len(samples) else 0.0
+        log.info("пришло %.2f с, громкость rms=%.0f, пик=%d", len(pcm) / 192000, rms, int(np.abs(samples).max(initial=0)))
+        with open("out/last_turn.raw", "wb") as f:
+            f.write(pcm)
     async with lock:
         heard = await asyncio.to_thread(pipeline.recognizer.transcribe_pcm, pcm)
         if len(heard) < 2:
