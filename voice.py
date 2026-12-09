@@ -140,7 +140,14 @@ class Brain:
         # обрезка могла оставить первым ответ бота, а диалог для модели начинается с реплики человека
         while history and history[0]["role"] != "user":
             history.pop(0)
-        answer = self._ask_claude(history) if self.model.startswith("claude-") else self._ask_ollama(history)
+        if self.model.startswith("claude-"):
+            answer = self._ask_claude(history)
+        elif self.model.startswith("gpt-"):  # GPT консоль отдаёт только через Responses API
+            answer = self._ask_opencode_responses(history)
+        elif ":" in self.model:  # имена Ollama с тегом: qwen3:4b-instruct
+            answer = self._ask_ollama(history)
+        else:  # остальные модели OpenCode Console в формате OpenAI: deepseek, glm, qwen, kimi
+            answer = self._ask_opencode_openai(history)
         answer = re.sub(r"^\s*(бот|ассистент|assistant)\s*:\s*", "", answer, flags=re.I)
         history.append({"role": "assistant", "content": answer})
         return answer
@@ -154,18 +161,78 @@ class Brain:
                 api_key=os.environ["OPENCODE_API_KEY"],
                 base_url=os.getenv("CLAUDE_BASE_URL", "https://opencode.ai/inference/anthropic"),
             )
+        extra = {}
+        thinking = _thinking_config(self.model, os.getenv("LLM_THINKING", "off"))
+        if thinking:
+            extra["thinking"] = thinking
+        effort = os.getenv("LLM_EFFORT", "low")
+        if effort:
+            extra["output_config"] = {"effort": effort}
         response = self._claude.messages.create(
             model=self.model,
-            max_tokens=300,
-            # размышления добавляют секунды к каждому ответу, а для болтовни они не нужны
-            thinking={"type": "disabled"},
+            max_tokens=int(os.getenv("LLM_MAX_TOKENS", "1000")),
             system=self.persona + self.GROUP_NOTE,
             messages=history,
+            **extra,
         )
         _record_spend(self.model, response.usage)
         if response.stop_reason == "refusal":
             return "Об этом я, пожалуй, промолчу."
         return "".join(b.text for b in response.content if b.type == "text").strip()
+
+    def _openai_client(self):
+        from openai import OpenAI
+
+        if not hasattr(self, "_openai"):
+            self._openai = OpenAI(
+                api_key=os.environ["OPENCODE_API_KEY"],
+                base_url=os.getenv("OPENAI_BASE_URL", "https://opencode.ai/inference/openai/v1"),
+            )
+        return self._openai
+
+    def _ask_opencode_responses(self, history: list[dict]) -> str:
+        """gpt-6-luna и другие GPT. Без размышлений Luna отвечает за ~1 с, с ними до 5 с."""
+        thinking = os.getenv("LLM_THINKING", "off")
+        response = self._openai_client().responses.create(
+            model=self.model,
+            instructions=self.persona + self.GROUP_NOTE,
+            input=history,
+            max_output_tokens=int(os.getenv("LLM_MAX_TOKENS", "1000")),
+            reasoning={"effort": "none" if thinking == "off" else os.getenv("LLM_EFFORT", "low")},
+        )
+        _record_spend(self.model, response.usage)
+        return response.output_text.strip()
+
+    def _ask_opencode_openai(self, history: list[dict]) -> str:
+        from openai import OpenAI
+
+        if not hasattr(self, "_openai"):
+            self._openai = OpenAI(
+                api_key=os.environ["OPENCODE_API_KEY"],
+                base_url=os.getenv("OPENAI_BASE_URL", "https://opencode.ai/inference/openai/v1"),
+            )
+        import openai
+
+        params = {
+            "model": self.model,
+            "max_tokens": int(os.getenv("LLM_MAX_TOKENS", "1000")),
+            "messages": [{"role": "system", "content": self.persona + self.GROUP_NOTE}, *history],
+        }
+        # без размышлений kimi и glm отвечают за 2-3 с, с ними 6-35 с; часть моделей параметр не знает
+        thinking = os.getenv("LLM_THINKING", "off")
+        params["reasoning_effort"] = "none" if thinking == "off" else os.getenv("LLM_EFFORT", "low")
+        try:
+            response = self._openai.chat.completions.create(**params)
+        except (openai.BadRequestError, openai.UnprocessableEntityError):
+            del params["reasoning_effort"]
+            response = self._openai.chat.completions.create(**params)
+        _record_spend(self.model, response.usage)
+        content = response.choices[0].message.content or ""
+        if isinstance(content, list):  # mistral отдаёт ответ списком блоков вместе с размышлениями
+            content = "".join(part.get("text", "") for part in content if part.get("type") == "text")
+        text = content
+        # часть моделей пишет рассуждения прямо в ответ, в тегах think
+        return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
     def _ask_ollama(self, history: list[dict]) -> str:
         resp = requests.post(
@@ -188,9 +255,30 @@ class Brain:
         self.histories.pop(user_id, None)
 
 
+def _thinking_config(model: str, mode: str) -> dict | None:
+    """Размышления перед ответом добавляют секунды, поэтому для болтовни их выключаем.
+
+    Модели выключают их по-разному: Haiku принимает disabled, Sonnet 5.5 только between_tools,
+    у Opus 5.5 и Fable размышления не выключаются вовсе, там их глубину держит effort.
+    """
+    if mode == "on":
+        return {"type": "adaptive"}
+    if model.startswith(("claude-opus-5-5", "claude-fable")):
+        return None
+    if model.startswith("claude-sonnet-5-5"):
+        return {"type": "between_tools"}
+    return {"type": "disabled"}
+
+
 # Цена за миллион токенов (вход, выход) у OpenCode Console, совпадает с ценой Anthropic.
 # У Haiku 5.5 она действует для запросов до 100K токенов, реплики бота намного короче.
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}
+PRICES = {
+    "claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00),
+    "deepseek-v4-pro": (1.74, 3.48), "deepseek-v4.1-flash": (0.12, 0.48), "glm-5.3": (0.56, 1.76),
+    "glm-5.3-flash": (0.15, 0.50), "qwen3.6-plus": (0.50, 3.00), "qwen3.8-flash": (0.15, 0.47),
+    "kimi-k3": (3.00, 15.00), "minimax-m3": (0.30, 1.20),
+    "gpt-6-luna": (0.10, 0.50), "gpt-5.6-luna": (0.20, 1.20),
+}
 SPEND_LOG = Path("out/spend.jsonl")
 
 
@@ -200,14 +288,16 @@ def _record_spend(model: str, usage) -> None:
     from datetime import datetime
 
     price_in, price_out = PRICES.get(model, (0.0, 0.0))
-    cost = (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000
+    tokens_in = getattr(usage, "input_tokens", None) or getattr(usage, "prompt_tokens", 0)
+    tokens_out = getattr(usage, "output_tokens", None) or getattr(usage, "completion_tokens", 0)
+    cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
     SPEND_LOG.parent.mkdir(exist_ok=True)
     with SPEND_LOG.open("a", encoding="utf-8") as f:
         f.write(json.dumps({
             "time": datetime.now().isoformat(timespec="seconds"), "model": model,
-            "input": usage.input_tokens, "output": usage.output_tokens, "usd": round(cost, 8),
+            "input": tokens_in, "output": tokens_out, "usd": round(cost, 8),
         }) + "\n")
-    log.info("стоимость ответа $%.6f (%d вход, %d выход)", cost, usage.input_tokens, usage.output_tokens)
+    log.info("стоимость ответа $%.6f (%d вход, %d выход)", cost, tokens_in, tokens_out)
 
 
 def spend_summary() -> str:

@@ -128,8 +128,10 @@ function listen(session, guild, userId) {
     const name = member?.displayName ?? 'собеседник';
     log(`услышал ${name}, ${(pcm.length / BYTES_PER_MS / 1000).toFixed(1)} с`);
     enqueue(session, async () => {
+      // бот мог выйти из канала, пока фраза ждала очереди: тогда отвечать уже некому
+      if (session.closed) return;
       const ogg = await askBrain(session.channelId, userId, name, pcm);
-      if (ogg) await play(session, ogg);
+      if (ogg && !session.closed) await play(session, ogg);
     });
   });
 }
@@ -177,6 +179,8 @@ async function joinChannel(channel) {
   saveChannel(channel.guild.id, channel.id);
   connection.receiver.speaking.on('start', (userId) => listen(session, channel.guild, userId));
   connection.on(VoiceConnectionStatus.Destroyed, () => {
+    if (session.closed) return; // библиотека присылает это событие дважды
+    session.closed = true;
     sessions.delete(channel.guild.id);
     session.player.stop(true);
     // при остановке процесса канал остаётся в файле, чтобы после запуска вернуться в него

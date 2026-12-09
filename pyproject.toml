@@ -16,6 +16,7 @@ dependencies = [
     "nvidia-cudnn-cu12>=9,<10",
     "torch>=2.15.0",
     "anthropic>=2.18.0",
+    "openai>=3.66.0",
 ]
 
 [tool.uv]
