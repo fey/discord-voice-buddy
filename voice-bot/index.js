@@ -62,8 +62,19 @@ async function askBrain(userId, name, pcm) {
 async function play(session, ogg) {
   const resource = createAudioResource(Readable.from([ogg]), { inputType: StreamType.OggOpus });
   session.player.play(resource);
-  await entersState(session.player, AudioPlayerStatus.Playing, 5_000);
-  await entersState(session.player, AudioPlayerStatus.Idle, 120_000);
+  try {
+    await entersState(session.player, AudioPlayerStatus.Playing, 5_000);
+    // ответ короткий; если проигрыватель не закончил за 30 с, он завис (например, бота отключили)
+    await entersState(session.player, AudioPlayerStatus.Idle, 30_000);
+  } catch {
+    log(`проигрывание зависло в состоянии ${session.player.state.status}, останавливаю`);
+    session.player.stop(true);
+  }
+}
+
+// бот занят, только пока реально звучит ответ; пауза из-за отключения от канала сюда не входит
+function isSpeaking(player) {
+  return [AudioPlayerStatus.Playing, AudioPlayerStatus.Buffering].includes(player.state.status);
 }
 
 // ходы идут строго по одному: бот не отвечает двоим сразу и не перебивает сам себя
@@ -76,7 +87,7 @@ function listen(session, guild, userId) {
   if (process.env.VOICE_DEBUG) log(`заговорил ${userId}, проигрыватель ${session.player.state.status}`);
   if (receiver.subscriptions.has(userId)) return;
   // пока бот говорит, он не слушает: иначе каждая реплика соседей прерывала бы ответ
-  if (session.player.state.status !== AudioPlayerStatus.Idle) return;
+  if (isSpeaking(session.player)) return;
 
   const opus = receiver.subscribe(userId, {
     end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS },
@@ -148,7 +159,24 @@ async function join(message) {
   const session = { connection, player, queue: Promise.resolve() };
   sessions.set(channel.guild.id, session);
   connection.receiver.speaking.on('start', (userId) => listen(session, channel.guild, userId));
-  connection.on(VoiceConnectionStatus.Destroyed, () => sessions.delete(channel.guild.id));
+  connection.on(VoiceConnectionStatus.Destroyed, () => {
+    sessions.delete(channel.guild.id);
+    session.player.stop(true);
+    log('вышел из голосового канала');
+  });
+  connection.on(VoiceConnectionStatus.Disconnected, async () => {
+    // при переносе в другой канал соединение само переподключается за пару секунд
+    try {
+      await Promise.race([
+        entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
+        entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+      ]);
+      log('переподключаюсь к каналу');
+    } catch {
+      log('меня отключили от канала');
+      connection.destroy();
+    }
+  });
 
   log(`зашёл в «${channel.name}»`);
   await message.reply(`Я в «${channel.name}», говори.`);

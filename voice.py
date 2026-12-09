@@ -185,6 +185,43 @@ class Speaker:
         return np.concatenate([np.frombuffer(c.audio_int16_bytes, dtype=np.int16) for c in chunks])
 
 
+class SileroSpeaker:
+    """Silero TTS v4: голоса aidar, baya, kseniya, xenia, eugene. На процессоре фраза за ~0,1 с."""
+
+    URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+
+    def __init__(self, speaker: str):
+        import torch
+
+        torch.set_num_threads(int(os.getenv("SILERO_THREADS", "4")))
+        path = Path.home() / ".cache/silero/v4_ru.pt"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            torch.hub.download_url_to_file(self.URL, str(path))
+        self.model = torch.package.PackageImporter(str(path)).load_pickle("tts_models", "model")
+        self.speaker = speaker
+        self.sample_rate = 48000
+        # TorchScript оптимизирует граф на первых вызовах: первая фраза идёт секунду, дальше 0,05 с
+        for _ in range(2):
+            self.synth("Привет! Как прошёл твой день, что нового?")
+
+    def synth(self, text: str) -> np.ndarray:
+        # Silero не читает латиницу и падает на строке без русских букв
+        text = re.sub(r"[A-Za-z]+", "", text).strip()
+        if not re.search("[А-Яа-яЁё]", text):
+            return np.zeros(0, dtype=np.int16)
+        audio = self.model.apply_tts(
+            text=text, speaker=self.speaker, sample_rate=self.sample_rate, put_accent=True, put_yo=True
+        )
+        return (audio.numpy() * 32767).astype(np.int16)
+
+
+def make_speaker() -> Speaker | SileroSpeaker:
+    if os.getenv("TTS_ENGINE", "piper") == "silero":
+        return SileroSpeaker(os.getenv("SILERO_SPEAKER", "baya"))
+    return Speaker(os.getenv("PIPER_VOICE", "models/ru_RU-denis-medium.onnx"))
+
+
 # --- упаковка в голосовое сообщение Discord --------------------------------
 
 
@@ -226,13 +263,15 @@ class Pipeline:
             persona=os.getenv("PERSONA", "Ты дружелюбный собеседник. Отвечай коротко по-русски."),
             history_turns=int(os.getenv("HISTORY_TURNS", "10")),
         )
-        self.speaker = Speaker(os.getenv("PIPER_VOICE", "models/ru_RU-denis-medium.onnx"))
+        self.speaker = make_speaker()
 
     def answer(self, user_id: int, user_name: str, heard: str) -> tuple[str, VoiceNote]:
         t0 = time.perf_counter()
         text = self.brain.reply(user_id, user_name, heard)
         t1 = time.perf_counter()
         pcm = self.speaker.synth(normalize(text) or "Хм.")
+        if len(pcm) == 0:
+            pcm = self.speaker.synth("Хм.")
         note = to_voice_note(pcm, self.speaker.sample_rate)
         t2 = time.perf_counter()
         log.info("LLM %.1f с, синтез %.1f с, ответ %.1f с аудио", t1 - t0, t2 - t1, note.duration)
