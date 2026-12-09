@@ -232,12 +232,17 @@ class VoiceNote:
     waveform: str  # base64, до 256 значений громкости 0..255
 
 
-def to_voice_note(pcm: np.ndarray, sample_rate: int) -> VoiceNote:
-    """Discord принимает голосовое как OGG/Opus с длительностью и формой волны."""
+def to_voice_note(pcm: np.ndarray, sample_rate: int, speed: float = 1.0) -> VoiceNote:
+    """Discord принимает голосовое как OGG/Opus с длительностью и формой волны.
+
+    speed ускоряет речь фильтром atempo: темп растёт, высота голоса остаётся прежней.
+    """
+    tempo = ["-af", f"atempo={speed}"] if speed != 1.0 else []
     ogg = subprocess.run(
         [
             "ffmpeg", "-loglevel", "error",
             "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+            *tempo,
             "-c:a", "libopus", "-b:a", "48k", "-ar", "48000", "-f", "ogg", "pipe:1",
         ],
         input=pcm.tobytes(),
@@ -248,7 +253,7 @@ def to_voice_note(pcm: np.ndarray, sample_rate: int) -> VoiceNote:
     buckets = np.array_split(samples, min(256, max(1, len(samples))))
     peaks = np.array([b.max() if len(b) else 0 for b in buckets])
     peaks = (peaks / max(peaks.max(), 1) * 255).astype(np.uint8)
-    return VoiceNote(ogg, len(pcm) / sample_rate, base64.b64encode(peaks.tobytes()).decode())
+    return VoiceNote(ogg, len(pcm) / sample_rate / speed, base64.b64encode(peaks.tobytes()).decode())
 
 
 # --- весь контур -----------------------------------------------------------
@@ -272,7 +277,7 @@ class Pipeline:
         pcm = self.speaker.synth(normalize(text) or "Хм.")
         if len(pcm) == 0:
             pcm = self.speaker.synth("Хм.")
-        note = to_voice_note(pcm, self.speaker.sample_rate)
+        note = to_voice_note(pcm, self.speaker.sample_rate, float(os.getenv("TTS_SPEED", "1.0")))
         t2 = time.perf_counter()
         log.info("LLM %.1f с, синтез %.1f с, ответ %.1f с аудио", t1 - t0, t2 - t1, note.duration)
         return text, note
