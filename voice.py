@@ -49,7 +49,9 @@ class Recognizer:
         from faster_whisper import WhisperModel
 
         try:
-            self.model = WhisperModel(model, device=device, compute_type="int8_float16" if device == "cuda" else "int8")
+            self.model = WhisperModel(
+                model, device=device, compute_type="int8_float16" if device == "cuda" else "int8"
+            )
             # прогрев: на CUDA ошибка библиотек вылезает только при первом вызове
             list(self.model.transcribe(np.zeros(16000, dtype=np.float32), language="ru")[0])
             log.info("Whisper %s на %s", model, device)
@@ -64,12 +66,26 @@ class Recognizer:
 
     def transcribe_pcm(self, pcm: bytes, rate: int = 48000, channels: int = 2) -> str:
         """Сырой s16le, как его отдаёт голосовой канал Discord после декодирования Opus."""
-        return self._transcribe(["-f", "s16le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0"], pcm)
+        return self._transcribe(
+            ["-f", "s16le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0"], pcm
+        )
 
     def _transcribe(self, input_args: list[str], stdin: bytes | None = None) -> str:
         # декодируем ffmpeg'ом в 16 кГц моно: встроенный в faster-whisper PyAV капризен к версиям
         raw = subprocess.run(
-            ["ffmpeg", "-loglevel", "error", *input_args, "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"],
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                *input_args,
+                "-f",
+                "f32le",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "pipe:1",
+            ],
             input=stdin,
             capture_output=True,
             check=True,
@@ -196,12 +212,20 @@ class Brain:
             elif self.model.startswith("claude-"):
                 deltas = self._stream_claude(history)
             else:  # остальные провайдеры отдают ответ целиком одним куском
-                deltas = iter([self._ask_ollama(history) if ":" in self.model else self._ask_opencode_openai(history)])
+                deltas = iter(
+                    [
+                        self._ask_ollama(history)
+                        if ":" in self.model
+                        else self._ask_opencode_openai(history)
+                    ]
+                )
             for delta in deltas:
                 parts.append(delta)
                 yield delta
         finally:
-            answer = re.sub(r"^\s*(бот|ассистент|assistant)\s*:\s*", "", "".join(parts).strip(), flags=re.I)
+            answer = re.sub(
+                r"^\s*(бот|ассистент|assistant)\s*:\s*", "", "".join(parts).strip(), flags=re.I
+            )
             history.append({"role": "assistant", "content": answer or "…"})
 
     def reply(self, conversation_id: int, user_name: str, text: str) -> str:
@@ -330,7 +354,9 @@ class Brain:
         _record_spend(self.model, response.usage)
         content = response.choices[0].message.content or ""
         if isinstance(content, list):  # mistral отдаёт ответ списком блоков вместе с размышлениями
-            content = "".join(part.get("text", "") for part in content if part.get("type") == "text")
+            content = "".join(
+                part.get("text", "") for part in content if part.get("type") == "text"
+            )
         text = content
         # часть моделей пишет рассуждения прямо в ответ, в тегах think
         return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
@@ -374,11 +400,19 @@ def _thinking_config(model: str, mode: str) -> dict | None:
 # Цена за миллион токенов (вход, выход) у OpenCode Console, совпадает с ценой Anthropic.
 # У Haiku 5.5 она действует для запросов до 100K токенов, реплики бота намного короче.
 PRICES = {
-    "claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00),
-    "deepseek-v4-pro": (1.74, 3.48), "deepseek-v4.1-flash": (0.12, 0.48), "glm-5.3": (0.56, 1.76),
-    "glm-5.3-flash": (0.15, 0.50), "qwen3.6-plus": (0.50, 3.00), "qwen3.8-flash": (0.15, 0.47),
-    "kimi-k3": (3.00, 15.00), "minimax-m3": (0.30, 1.20),
-    "gpt-6-luna": (0.10, 0.50), "gpt-5.6-luna": (0.20, 1.20),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "deepseek-v4-pro": (1.74, 3.48),
+    "deepseek-v4.1-flash": (0.12, 0.48),
+    "glm-5.3": (0.56, 1.76),
+    "glm-5.3-flash": (0.15, 0.50),
+    "qwen3.6-plus": (0.50, 3.00),
+    "qwen3.8-flash": (0.15, 0.47),
+    "kimi-k3": (3.00, 15.00),
+    "minimax-m3": (0.30, 1.20),
+    "gpt-6-luna": (0.10, 0.50),
+    "gpt-5.6-luna": (0.20, 1.20),
 }
 SPEND_LOG = Path("out/spend.jsonl")
 
@@ -394,10 +428,18 @@ def _record_spend(model: str, usage) -> None:
     cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
     SPEND_LOG.parent.mkdir(exist_ok=True)
     with SPEND_LOG.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({
-            "time": datetime.now().isoformat(timespec="seconds"), "model": model,
-            "input": tokens_in, "output": tokens_out, "usd": round(cost, 8),
-        }) + "\n")
+        f.write(
+            json.dumps(
+                {
+                    "time": datetime.now().isoformat(timespec="seconds"),
+                    "model": model,
+                    "input": tokens_in,
+                    "output": tokens_out,
+                    "usd": round(cost, 8),
+                }
+            )
+            + "\n"
+        )
     log.info("стоимость ответа $%.6f (%d вход, %d выход)", cost, tokens_in, tokens_out)
 
 
@@ -431,7 +473,9 @@ def normalize(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     text = _EMOJI.sub("", text)
     text = re.sub(r"[*_#`>~|]", "", text)
-    text = re.sub(r"(\d+)\s*%", lambda m: num2words(int(m.group(1)), lang="ru") + " процентов", text)
+    text = re.sub(
+        r"(\d+)\s*%", lambda m: num2words(int(m.group(1)), lang="ru") + " процентов", text
+    )
     text = text.replace("+", " плюс ").replace("=", " равно ").replace("—", ",")
     text = re.sub(r"\d+", lambda m: num2words(int(m.group(0)), lang="ru"), text)
     text = re.sub(r"\s+", " ", text)
@@ -481,7 +525,11 @@ class SileroSpeaker:
         if not re.search("[А-Яа-яЁё]", text):
             return np.zeros(0, dtype=np.int16)
         audio = self.model.apply_tts(
-            text=text, speaker=self.speaker, sample_rate=self.sample_rate, put_accent=True, put_yo=True
+            text=text,
+            speaker=self.speaker,
+            sample_rate=self.sample_rate,
+            put_accent=True,
+            put_yo=True,
         )
         return (audio.numpy() * 32767).astype(np.int16)
 
@@ -510,10 +558,27 @@ def to_voice_note(pcm: np.ndarray, sample_rate: int, speed: float = 1.0) -> Voic
     tempo = ["-af", f"atempo={speed}"] if speed != 1.0 else []
     ogg = subprocess.run(
         [
-            "ffmpeg", "-loglevel", "error",
-            "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            str(sample_rate),
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
             *tempo,
-            "-c:a", "libopus", "-b:a", "48k", "-ar", "48000", "-f", "ogg", "pipe:1",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "48k",
+            "-ar",
+            "48000",
+            "-f",
+            "ogg",
+            "pipe:1",
         ],
         input=pcm.tobytes(),
         capture_output=True,
@@ -523,7 +588,9 @@ def to_voice_note(pcm: np.ndarray, sample_rate: int, speed: float = 1.0) -> Voic
     buckets = np.array_split(samples, min(256, max(1, len(samples))))
     peaks = np.array([b.max() if len(b) else 0 for b in buckets])
     peaks = (peaks / max(peaks.max(), 1) * 255).astype(np.uint8)
-    return VoiceNote(ogg, len(pcm) / sample_rate / speed, base64.b64encode(peaks.tobytes()).decode())
+    return VoiceNote(
+        ogg, len(pcm) / sample_rate / speed, base64.b64encode(peaks.tobytes()).decode()
+    )
 
 
 # --- весь контур -----------------------------------------------------------
@@ -531,7 +598,9 @@ def to_voice_note(pcm: np.ndarray, sample_rate: int, speed: float = 1.0) -> Voic
 
 class Pipeline:
     def __init__(self) -> None:
-        self.recognizer = Recognizer(os.getenv("WHISPER_MODEL", "small"), os.getenv("WHISPER_DEVICE", "cuda"))
+        self.recognizer = Recognizer(
+            os.getenv("WHISPER_MODEL", "small"), os.getenv("WHISPER_DEVICE", "cuda")
+        )
         self.brain = Brain(
             url=os.getenv("OLLAMA_URL", "http://localhost:11434"),
             model=os.getenv("LLM_MODEL", "qwen3:4b-instruct"),
@@ -568,7 +637,11 @@ class Pipeline:
                 buffer = buffer[cut:]
         if buffer.strip():
             yield from speak(buffer)
-        log.info("первый звук через %.1f с, весь ответ %.1f с", first_audio or 0, time.perf_counter() - t0)
+        log.info(
+            "первый звук через %.1f с, весь ответ %.1f с",
+            first_audio or 0,
+            time.perf_counter() - t0,
+        )
 
     def answer(self, conversation_id: int, user_name: str, heard: str) -> tuple[str, VoiceNote]:
         t0 = time.perf_counter()

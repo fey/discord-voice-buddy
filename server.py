@@ -39,7 +39,12 @@ async def turn(request: web.Request) -> web.Response:
 
         samples = np.frombuffer(pcm, dtype=np.int16)
         rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2))) if len(samples) else 0.0
-        log.info("пришло %.2f с, громкость rms=%.0f, пик=%d", len(pcm) / 192000, rms, int(np.abs(samples).max(initial=0)))
+        log.info(
+            "пришло %.2f с, громкость rms=%.0f, пик=%d",
+            len(pcm) / 192000,
+            rms,
+            int(np.abs(samples).max(initial=0)),
+        )
         with open("out/last_turn.raw", "wb") as f:
             f.write(pcm)
     async with lock:
@@ -47,7 +52,9 @@ async def turn(request: web.Request) -> web.Response:
         if len(heard) < 2:
             return web.Response(status=204)
         log.info("%s сказал: %s", name, heard)
-        response = web.StreamResponse(headers={"Content-Type": "audio/ogg", "X-Heard": quote(heard)})
+        response = web.StreamResponse(
+            headers={"Content-Type": "audio/ogg", "X-Heard": quote(heard)}
+        )
         await response.prepare(request)
         await stream_turn(response, conversation_id, name, heard)
     answer = pipeline.brain.histories.get(conversation_id, [{}])[-1].get("content", "")
@@ -55,17 +62,41 @@ async def turn(request: web.Request) -> web.Response:
     return response
 
 
-async def stream_turn(response: web.StreamResponse, conversation_id: int, name: str, heard: str) -> None:
+async def stream_turn(
+    response: web.StreamResponse, conversation_id: int, name: str, heard: str
+) -> None:
     """Модель и синтез работают в потоке, ffmpeg на лету кодирует звук в Ogg/Opus, страницы сразу уходят боту."""
     speed = float(os.getenv("TTS_SPEED", "1.0"))
     tempo = ["-af", f"atempo={speed}"] if speed != 1.0 else []
     ffmpeg = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-loglevel", "error",
-        "-f", "s16le", "-ar", str(pipeline.speaker.sample_rate), "-ac", "1", "-i", "pipe:0", *tempo,
-        "-c:a", "libopus", "-b:a", "48k", "-ar", "48000",
+        "ffmpeg",
+        "-loglevel",
+        "error",
+        "-f",
+        "s16le",
+        "-ar",
+        str(pipeline.speaker.sample_rate),
+        "-ac",
+        "1",
+        "-i",
+        "pipe:0",
+        *tempo,
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "48k",
+        "-ar",
+        "48000",
         # мелкие страницы Ogg и сброс после каждого пакета, иначе ffmpeg копит звук по секунде
-        "-f", "ogg", "-page_duration", "20000", "-flush_packets", "1", "pipe:1",
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        "-f",
+        "ogg",
+        "-page_duration",
+        "20000",
+        "-flush_packets",
+        "1",
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
     )
     loop = asyncio.get_running_loop()
     chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -111,7 +142,9 @@ async def persona(request: web.Request) -> web.Response:
             personas.choose(conversation_id, value)
     current = personas.current(conversation_id)
     shown = current if current in personas.names() else f"свой: «{current[:120]}»"
-    return web.Response(text=f"Сейчас характер: {shown}\nЕсть файлы: {', '.join(personas.names())}\n")
+    return web.Response(
+        text=f"Сейчас характер: {shown}\nЕсть файлы: {', '.join(personas.names())}\n"
+    )
 
 
 async def spend(_request: web.Request) -> web.Response:
@@ -123,7 +156,15 @@ def main() -> None:
     log.info("гружу модели…")
     pipeline = Pipeline()
     app = web.Application(client_max_size=50 * 1024 * 1024)
-    app.add_routes([web.post("/turn", turn), web.post("/forget", forget), web.get("/spend", spend), web.get("/persona", persona), web.post("/persona", persona)])
+    app.add_routes(
+        [
+            web.post("/turn", turn),
+            web.post("/forget", forget),
+            web.get("/spend", spend),
+            web.get("/persona", persona),
+            web.post("/persona", persona),
+        ]
+    )
     port = int(os.getenv("VOICE_SERVER_PORT", "8765"))
     web.run_app(app, host="127.0.0.1", port=port)
 

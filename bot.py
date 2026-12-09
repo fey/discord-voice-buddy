@@ -1,6 +1,6 @@
 """Discord-бот, который слушает голосовые и отвечает голосовыми.
 
-    uv run python bot.py
+uv run python bot.py
 """
 
 from __future__ import annotations
@@ -49,7 +49,9 @@ def should_answer(message: discord.Message) -> bool:
 
 def voice_attachment(message: discord.Message) -> discord.Attachment | None:
     for a in message.attachments:
-        if (a.content_type or "").startswith("audio/") or a.filename.endswith((".ogg", ".mp3", ".wav", ".m4a")):
+        if (a.content_type or "").startswith("audio/") or a.filename.endswith(
+            (".ogg", ".mp3", ".wav", ".m4a")
+        ):
             return a
     return None
 
@@ -59,7 +61,12 @@ async def send_voice_note(message: discord.Message, note: VoiceNote) -> None:
     payload = {
         "flags": VOICE_MESSAGE_FLAG,
         "attachments": [
-            {"id": "0", "filename": "voice-message.ogg", "duration_secs": round(note.duration, 2), "waveform": note.waveform}
+            {
+                "id": "0",
+                "filename": "voice-message.ogg",
+                "duration_secs": round(note.duration, 2),
+                "waveform": note.waveform,
+            }
         ],
         "message_reference": {"message_id": str(message.id), "fail_if_not_exists": False},
     }
@@ -74,13 +81,21 @@ async def send_voice_note(message: discord.Message, note: VoiceNote) -> None:
         ) as resp:
             if resp.status >= 300:
                 body = await resp.text()
-                log.warning("голосовое не ушло (%s): %s, шлю обычным файлом", resp.status, body[:300])
-                await message.reply(file=discord.File(fp=io.BytesIO(note.ogg), filename="reply.ogg"))
+                log.warning(
+                    "голосовое не ушло (%s): %s, шлю обычным файлом", resp.status, body[:300]
+                )
+                await message.reply(
+                    file=discord.File(fp=io.BytesIO(note.ogg), filename="reply.ogg")
+                )
 
 
 @client.event
 async def on_ready() -> None:
-    log.info("вошёл как %s, каналы для разговора: %s", client.user, CHANNEL_IDS or "только личка и упоминания")
+    log.info(
+        "вошёл как %s, каналы для разговора: %s",
+        client.user,
+        CHANNEL_IDS or "только личка и упоминания",
+    )
 
 
 @client.event
@@ -98,7 +113,9 @@ async def on_message(message: discord.Message) -> None:
     async with message.channel.typing(), gpu_lock:
         attachment = voice_attachment(message)
         if attachment:
-            with tempfile.NamedTemporaryFile(suffix=os.path.splitext(attachment.filename)[1] or ".ogg") as f:
+            with tempfile.NamedTemporaryFile(
+                suffix=os.path.splitext(attachment.filename)[1] or ".ogg"
+            ) as f:
                 await attachment.save(f.name)
                 heard = await asyncio.to_thread(pipeline.recognizer.transcribe, f.name)
             log.info("%s сказал: %s", user.display_name, heard)
