@@ -1,6 +1,9 @@
 amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
 import "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Builtins.pkl"
 
+// Показывать все упавшие шаги сразу, а не только первый.
+fail_fast = false
+
 // Быстрые проверки: на коммит по изменённым файлам.
 local fast = new Mapping<String, Step> {
     ["betterleaks"] = Builtins.betterleaks
