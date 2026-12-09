@@ -107,6 +107,8 @@ class Brain:
                 "model": self.model,
                 "messages": [{"role": "system", "content": self.persona}, *history],
                 "stream": False,
+                # Ollama выгружает модель после 5 минут простоя, и первый ответ после паузы ждал загрузку
+                "keep_alive": -1,
                 "think": False,
                 "options": {"temperature": 0.8, "num_predict": 120},
             },
