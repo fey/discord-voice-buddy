@@ -49,8 +49,8 @@ function log(...args) {
   console.log(new Date().toISOString().slice(11, 19), ...args);
 }
 
-async function askBrain(userId, name, pcm) {
-  const url = `${SERVER}/turn?user_id=${userId}&name=${encodeURIComponent(name)}`;
+async function askBrain(channelId, userId, name, pcm) {
+  const url = `${SERVER}/turn?channel_id=${channelId}&user_id=${userId}&name=${encodeURIComponent(name)}`;
   const res = await fetch(url, { method: 'POST', body: pcm });
   if (res.status === 204) return null;
   if (!res.ok) throw new Error(`server.py ответил ${res.status}`);
@@ -127,7 +127,7 @@ function listen(session, guild, userId) {
     const name = member?.displayName ?? 'собеседник';
     log(`услышал ${name}, ${(pcm.length / BYTES_PER_MS / 1000).toFixed(1)} с`);
     enqueue(session, async () => {
-      const ogg = await askBrain(userId, name, pcm);
+      const ogg = await askBrain(session.channelId, userId, name, pcm);
       if (ogg) await play(session, ogg);
     });
   });
@@ -156,7 +156,7 @@ async function join(message) {
 
   const player = createAudioPlayer();
   connection.subscribe(player);
-  const session = { connection, player, queue: Promise.resolve() };
+  const session = { connection, player, channelId: channel.id, queue: Promise.resolve() };
   sessions.set(channel.guild.id, session);
   connection.receiver.speaking.on('start', (userId) => listen(session, channel.guild, userId));
   connection.on(VoiceConnectionStatus.Destroyed, () => {
@@ -194,7 +194,10 @@ client.on(Events.MessageCreate, async (message) => {
     const res = await fetch(`${SERVER}/spend`);
     await message.reply(await res.text());
   } else if (command === '!забудь' || command === '!reset') {
-    await fetch(`${SERVER}/forget?user_id=${message.author.id}`, { method: 'POST' });
+    // история общая на канал, поэтому !забудь очищает её для всех
+    const channelId = sessions.get(message.guild.id)?.channelId;
+    const target = channelId ? `channel_id=${channelId}` : `user_id=${message.author.id}`;
+    await fetch(`${SERVER}/forget?${target}`, { method: 'POST' });
     await message.reply('Всё, начинаем с чистого листа.');
   }
 });

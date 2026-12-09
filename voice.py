@@ -122,14 +122,26 @@ class Brain:
     url: str
     model: str
     persona: str
-    history_turns: int = 10
+    history_messages: int = 30
     histories: dict[int, list[dict]] = field(default_factory=dict)
 
-    def reply(self, user_id: int, user_name: str, text: str) -> str:
-        history = self.histories.setdefault(user_id, [])
+    # Дописывается к характеру: история общая на канал, и модель должна понимать, кто говорит
+    GROUP_NOTE = (
+        " В канале несколько людей, их реплики приходят в виде «имя: текст»."
+        " Отвечай тому, кто говорил последним, обращайся по имени, когда это к месту."
+        " Свой ответ не начинай с имени или подписи."
+    )
+
+    def reply(self, conversation_id: int, user_name: str, text: str) -> str:
+        """conversation_id это голосовой канал (общая история) или собеседник в личке."""
+        history = self.histories.setdefault(conversation_id, [])
         history.append({"role": "user", "content": f"{user_name}: {text}"})
-        del history[: -self.history_turns * 2]
+        del history[: -self.history_messages]
+        # обрезка могла оставить первым ответ бота, а диалог для модели начинается с реплики человека
+        while history and history[0]["role"] != "user":
+            history.pop(0)
         answer = self._ask_claude(history) if self.model.startswith("claude-") else self._ask_ollama(history)
+        answer = re.sub(r"^\s*(бот|ассистент|assistant)\s*:\s*", "", answer, flags=re.I)
         history.append({"role": "assistant", "content": answer})
         return answer
 
@@ -147,7 +159,7 @@ class Brain:
             max_tokens=300,
             # размышления добавляют секунды к каждому ответу, а для болтовни они не нужны
             thinking={"type": "disabled"},
-            system=self.persona,
+            system=self.persona + self.GROUP_NOTE,
             messages=history,
         )
         _record_spend(self.model, response.usage)
@@ -160,7 +172,7 @@ class Brain:
             f"{self.url}/api/chat",
             json={
                 "model": self.model,
-                "messages": [{"role": "system", "content": self.persona}, *history],
+                "messages": [{"role": "system", "content": self.persona + self.GROUP_NOTE}, *history],
                 "stream": False,
                 # Ollama выгружает модель после 5 минут простоя, и первый ответ после паузы ждал загрузку
                 "keep_alive": -1,
@@ -333,13 +345,13 @@ class Pipeline:
             url=os.getenv("OLLAMA_URL", "http://localhost:11434"),
             model=os.getenv("LLM_MODEL", "qwen3:4b-instruct"),
             persona=os.getenv("PERSONA", "Ты дружелюбный собеседник. Отвечай коротко по-русски."),
-            history_turns=int(os.getenv("HISTORY_TURNS", "10")),
+            history_messages=int(os.getenv("HISTORY_MESSAGES", "30")),
         )
         self.speaker = make_speaker()
 
-    def answer(self, user_id: int, user_name: str, heard: str) -> tuple[str, VoiceNote]:
+    def answer(self, conversation_id: int, user_name: str, heard: str) -> tuple[str, VoiceNote]:
         t0 = time.perf_counter()
-        text = self.brain.reply(user_id, user_name, heard)
+        text = self.brain.reply(conversation_id, user_name, heard)
         t1 = time.perf_counter()
         pcm = self.speaker.synth(normalize(text) or "Хм.")
         if len(pcm) == 0:

@@ -30,7 +30,8 @@ lock = asyncio.Lock()  # модели на одной машине, ходы и�
 
 async def turn(request: web.Request) -> web.Response:
     assert pipeline is not None
-    user_id = int(request.query.get("user_id", "0"))
+    # история общая на голосовой канал; без channel_id разговор идёт один на один
+    conversation_id = int(request.query.get("channel_id") or request.query.get("user_id", "0"))
     name = request.query.get("name", "собеседник")
     pcm = await request.read()
     if os.getenv("VOICE_DEBUG"):
@@ -46,7 +47,7 @@ async def turn(request: web.Request) -> web.Response:
         if len(heard) < 2:
             return web.Response(status=204)
         log.info("%s сказал: %s", name, heard)
-        text, note = await asyncio.to_thread(pipeline.answer, user_id, name, heard)
+        text, note = await asyncio.to_thread(pipeline.answer, conversation_id, name, heard)
     log.info("ответ %s: %s", name, text)
     return web.Response(
         body=note.ogg,
@@ -57,7 +58,7 @@ async def turn(request: web.Request) -> web.Response:
 
 async def forget(request: web.Request) -> web.Response:
     assert pipeline is not None
-    pipeline.brain.forget(int(request.query.get("user_id", "0")))
+    pipeline.brain.forget(int(request.query.get("channel_id") or request.query.get("user_id", "0")))
     return web.Response(status=204)
 
 
