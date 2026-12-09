@@ -99,7 +99,8 @@ function enqueue(session, task) {
 
 function listen(session, guild, userId) {
   const { receiver } = session.connection;
-  if (process.env.VOICE_DEBUG) log(`заговорил ${userId}, проигрыватель ${session.player.state.status}`);
+  if (process.env.VOICE_DEBUG)
+    log(`заговорил ${userId}, проигрыватель ${session.player.state.status}`);
   if (receiver.subscriptions.has(userId)) return;
   // пока бот говорит, он не слушает: иначе каждая реплика соседей прерывала бы ответ
   if (isSpeaking(session.player)) return;
@@ -111,9 +112,12 @@ function listen(session, guild, userId) {
   const chunks = [];
   let packets = 0;
   const started = Date.now();
-  opus.on('data', () => { packets += 1; });
+  opus.on('data', () => {
+    packets += 1;
+  });
   opus.on('end', () => {
-    if (process.env.VOICE_DEBUG) log(`поток ${userId}: ${packets} пакетов за ${Date.now() - started} мс`);
+    if (process.env.VOICE_DEBUG)
+      log(`поток ${userId}: ${packets} пакетов за ${Date.now() - started} мс`);
   });
   let total = 0;
   let cut = false;
@@ -141,7 +145,10 @@ function listen(session, guild, userId) {
       return;
     }
     if (pcm.length < MIN_SPEECH_MS * BYTES_PER_MS) {
-      if (process.env.VOICE_DEBUG) log(`отбросил ${userId}: ${(pcm.length / BYTES_PER_MS).toFixed(0)} мс звука после декодера`);
+      if (process.env.VOICE_DEBUG)
+        log(
+          `отбросил ${userId}: ${(pcm.length / BYTES_PER_MS).toFixed(0)} мс звука после декодера`,
+        );
       return;
     }
     const member = guild.members.cache.get(userId);
@@ -233,7 +240,9 @@ async function join(message) {
     return;
   }
   const session = await joinChannel(channel);
-  await message.reply(session ? `Я в «${channel.name}», говори.` : 'Не получилось подключиться к каналу.');
+  await message.reply(
+    session ? `Я в «${channel.name}», говори.` : 'Не получилось подключиться к каналу.',
+  );
 }
 
 async function rejoinSavedChannels(c) {
