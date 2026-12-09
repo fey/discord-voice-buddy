@@ -129,6 +129,32 @@ class Brain:
         history = self.histories.setdefault(user_id, [])
         history.append({"role": "user", "content": f"{user_name}: {text}"})
         del history[: -self.history_turns * 2]
+        answer = self._ask_claude(history) if self.model.startswith("claude-") else self._ask_ollama(history)
+        history.append({"role": "assistant", "content": answer})
+        return answer
+
+    def _ask_claude(self, history: list[dict]) -> str:
+        """Claude через OpenCode Console: тот же Messages API, что у Anthropic, другой адрес и ключ."""
+        import anthropic
+
+        if not hasattr(self, "_claude"):
+            self._claude = anthropic.Anthropic(
+                api_key=os.environ["OPENCODE_API_KEY"],
+                base_url=os.getenv("CLAUDE_BASE_URL", "https://opencode.ai/inference/anthropic"),
+            )
+        response = self._claude.messages.create(
+            model=self.model,
+            max_tokens=300,
+            # размышления добавляют секунды к каждому ответу, а для болтовни они не нужны
+            thinking={"type": "disabled"},
+            system=self.persona,
+            messages=history,
+        )
+        if response.stop_reason == "refusal":
+            return "Об этом я, пожалуй, промолчу."
+        return "".join(b.text for b in response.content if b.type == "text").strip()
+
+    def _ask_ollama(self, history: list[dict]) -> str:
         resp = requests.post(
             f"{self.url}/api/chat",
             json={
@@ -143,9 +169,7 @@ class Brain:
             timeout=120,
         )
         resp.raise_for_status()
-        answer = resp.json()["message"]["content"].strip()
-        history.append({"role": "assistant", "content": answer})
-        return answer
+        return resp.json()["message"]["content"].strip()
 
     def forget(self, user_id: int) -> None:
         self.histories.pop(user_id, None)

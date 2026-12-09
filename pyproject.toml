@@ -15,6 +15,7 @@ dependencies = [
     "nvidia-cublas-cu12>=12.9.3.13",
     "nvidia-cudnn-cu12>=9,<10",
     "torch>=2.15.0",
+    "anthropic>=2.18.0",
 ]
 
 [tool.uv]
