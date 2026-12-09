@@ -1,0 +1,148 @@
+// Бот в голосовом канале. Слушает собеседников, отправляет каждую фразу
+// в Python-контур (server.py) и проигрывает озвученный ответ.
+//
+//   npm start            (из каталога voice-bot, рядом должен работать server.py)
+//
+// Команды в текстовом чате сервера:
+//   !зайди   бот заходит в твой голосовой канал
+//   !выйди   бот выходит
+//   !забудь  бот забывает разговор с тобой
+
+import { Readable } from 'node:stream';
+import { Client, GatewayIntentBits, Events } from 'discord.js';
+import {
+  joinVoiceChannel,
+  getVoiceConnection,
+  entersState,
+  createAudioPlayer,
+  createAudioResource,
+  AudioPlayerStatus,
+  VoiceConnectionStatus,
+  EndBehaviorType,
+  StreamType,
+} from '@discordjs/voice';
+import prism from 'prism-media';
+
+const TOKEN = process.env.DISCORD_TOKEN;
+const SERVER = `http://127.0.0.1:${process.env.VOICE_SERVER_PORT ?? 8765}`;
+// сколько тишины считать концом фразы
+const SILENCE_MS = Number(process.env.VOICE_SILENCE_MS ?? 800);
+// фразы короче этого считаем шумом: кашель, щелчок, «м-м»
+const MIN_SPEECH_MS = 400;
+const BYTES_PER_MS = (48000 * 2 * 2) / 1000; // s16le, 48 кГц, стерео
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
+});
+
+// на каждый сервер свой проигрыватель и своя очередь ходов
+const sessions = new Map();
+
+function log(...args) {
+  console.log(new Date().toISOString().slice(11, 19), ...args);
+}
+
+async function askBrain(userId, name, pcm) {
+  const url = `${SERVER}/turn?user_id=${userId}&name=${encodeURIComponent(name)}`;
+  const res = await fetch(url, { method: 'POST', body: pcm });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error(`server.py ответил ${res.status}`);
+  log(`${name}: ${decodeURIComponent(res.headers.get('x-heard') ?? '')}`);
+  log(`бот: ${decodeURIComponent(res.headers.get('x-answer') ?? '')}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function play(session, ogg) {
+  const resource = createAudioResource(Readable.from([ogg]), { inputType: StreamType.OggOpus });
+  session.player.play(resource);
+  await entersState(session.player, AudioPlayerStatus.Playing, 5_000);
+  await entersState(session.player, AudioPlayerStatus.Idle, 120_000);
+}
+
+// ходы идут строго по одному: бот не отвечает двоим сразу и не перебивает сам себя
+function enqueue(session, task) {
+  session.queue = session.queue.then(task).catch((e) => log('ход упал:', e.message));
+}
+
+function listen(session, guild, userId) {
+  const { receiver } = session.connection;
+  if (receiver.subscriptions.has(userId)) return;
+  // пока бот говорит, он не слушает: иначе каждая реплика соседей прерывала бы ответ
+  if (session.player.state.status !== AudioPlayerStatus.Idle) return;
+
+  const opus = receiver.subscribe(userId, {
+    end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS },
+  });
+  const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
+  const chunks = [];
+  decoder.on('data', (c) => chunks.push(c));
+  decoder.on('error', () => {}); // битый пакет не повод ронять фразу
+  opus.on('error', (e) => log('приём оборвался:', e.message));
+  opus.pipe(decoder);
+
+  decoder.on('end', () => {
+    const pcm = Buffer.concat(chunks);
+    if (pcm.length < MIN_SPEECH_MS * BYTES_PER_MS) return;
+    const member = guild.members.cache.get(userId);
+    const name = member?.displayName ?? 'собеседник';
+    log(`услышал ${name}, ${(pcm.length / BYTES_PER_MS / 1000).toFixed(1)} с`);
+    enqueue(session, async () => {
+      const ogg = await askBrain(userId, name, pcm);
+      if (ogg) await play(session, ogg);
+    });
+  });
+}
+
+async function join(message) {
+  const channel = message.member?.voice.channel;
+  if (!channel) {
+    await message.reply('Зайди в голосовой канал, и я подтянусь.');
+    return;
+  }
+  const connection = joinVoiceChannel({
+    channelId: channel.id,
+    guildId: channel.guild.id,
+    adapterCreator: channel.guild.voiceAdapterCreator,
+    selfDeaf: false,
+    selfMute: false,
+  });
+  try {
+    await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+  } catch {
+    connection.destroy();
+    await message.reply('Не получилось подключиться к каналу.');
+    return;
+  }
+
+  const player = createAudioPlayer();
+  connection.subscribe(player);
+  const session = { connection, player, queue: Promise.resolve() };
+  sessions.set(channel.guild.id, session);
+  connection.receiver.speaking.on('start', (userId) => listen(session, channel.guild, userId));
+  connection.on(VoiceConnectionStatus.Destroyed, () => sessions.delete(channel.guild.id));
+
+  log(`зашёл в «${channel.name}»`);
+  await message.reply(`Я в «${channel.name}», говори.`);
+}
+
+client.on(Events.MessageCreate, async (message) => {
+  if (message.author.bot || !message.guild) return;
+  const command = message.content.trim().toLowerCase();
+  if (command === '!зайди' || command === '!join') {
+    await join(message);
+  } else if (command === '!выйди' || command === '!leave') {
+    getVoiceConnection(message.guild.id)?.destroy();
+    await message.reply('Пока!');
+  } else if (command === '!забудь' || command === '!reset') {
+    await fetch(`${SERVER}/forget?user_id=${message.author.id}`, { method: 'POST' });
+    await message.reply('Всё, начинаем с чистого листа.');
+  }
+});
+
+client.once(Events.ClientReady, (c) => log(`вошёл как ${c.user.tag}, жду !зайди`));
+client.login(TOKEN);

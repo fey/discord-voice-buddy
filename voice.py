@@ -43,9 +43,17 @@ class Recognizer:
             self.model = WhisperModel(model, device="cpu", compute_type="int8")
 
     def transcribe(self, path: str | Path) -> str:
+        return self._transcribe(["-i", str(path)])
+
+    def transcribe_pcm(self, pcm: bytes, rate: int = 48000, channels: int = 2) -> str:
+        """Сырой s16le, как его отдаёт голосовой канал Discord после декодирования Opus."""
+        return self._transcribe(["-f", "s16le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0"], pcm)
+
+    def _transcribe(self, input_args: list[str], stdin: bytes | None = None) -> str:
         # декодируем ffmpeg'ом в 16 кГц моно: встроенный в faster-whisper PyAV капризен к версиям
         raw = subprocess.run(
-            ["ffmpeg", "-loglevel", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"],
+            ["ffmpeg", "-loglevel", "error", *input_args, "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"],
+            input=stdin,
             capture_output=True,
             check=True,
         ).stdout
