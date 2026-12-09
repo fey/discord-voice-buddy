@@ -38,7 +38,7 @@ def ensure_cuda_libs() -> None:
     if all(lib in current.split(":") for lib in libs):
         return
     os.environ["LD_LIBRARY_PATH"] = ":".join([*libs, current] if current else libs)
-    os.execv(sys.executable, [sys.executable, *sys.argv])
+    os.execv(sys.executable, [sys.executable, *sys.argv])  # noqa: S606 — перезапуск себя же
 
 
 # --- распознавание ---------------------------------------------------------
@@ -55,7 +55,7 @@ class Recognizer:
             # прогрев: на CUDA ошибка библиотек вылезает только при первом вызове
             list(self.model.transcribe(np.zeros(16000, dtype=np.float32), language="ru")[0])
             log.info("Whisper %s на %s", model, device)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             if device == "cpu":
                 raise
             log.warning("Whisper на %s не поднялся (%s), переключаюсь на cpu", device, e)
@@ -182,7 +182,7 @@ class Brain:
     persona: str
     history_messages: int = 30
     histories: dict[int, list[dict]] = field(default_factory=dict)
-    personas: "Personas" = field(default_factory=lambda: Personas())
+    personas: Personas = field(default_factory=Personas)
 
     # Дописывается к характеру: история общая на канал, и модель должна понимать, кто говорит
     GROUP_NOTE = (
@@ -197,7 +197,8 @@ class Brain:
         history = self.histories.setdefault(conversation_id, [])
         history.append({"role": "user", "content": f"{user_name}: {text}"})
         del history[: -self.history_messages]
-        # обрезка могла оставить первым ответ бота, а диалог для модели начинается с реплики человека
+        # обрезка могла оставить первым ответ бота,
+        # а диалог для модели начинается с реплики человека
         while history and history[0]["role"] != "user":
             history.pop(0)
         return history
@@ -275,7 +276,10 @@ class Brain:
             )
 
     def _ask_claude(self, history: list[dict]) -> str:
-        """Claude через OpenCode Console: тот же Messages API, что у Anthropic, другой адрес и ключ."""
+        """Claude через OpenCode Console.
+
+        Тот же Messages API, что у Anthropic, только другой адрес и ключ.
+        """
         import anthropic
 
         if not hasattr(self, "_claude"):
@@ -343,7 +347,8 @@ class Brain:
             "max_tokens": int(os.getenv("LLM_MAX_TOKENS", "1000")),
             "messages": [{"role": "system", "content": self._system_prompt}, *history],
         }
-        # без размышлений kimi и glm отвечают за 2-3 с, с ними 6-35 с; часть моделей параметр не знает
+        # без размышлений kimi и glm отвечают за 2-3 с, с ними 6-35 с;
+        # часть моделей параметр не знает
         thinking = os.getenv("LLM_THINKING", "off")
         params["reasoning_effort"] = "none" if thinking == "off" else os.getenv("LLM_EFFORT", "low")
         try:
@@ -368,7 +373,8 @@ class Brain:
                 "model": self.model,
                 "messages": [{"role": "system", "content": self._system_prompt}, *history],
                 "stream": False,
-                # Ollama выгружает модель после 5 минут простоя, и первый ответ после паузы ждал загрузку
+                # Ollama выгружает модель после 5 минут простоя,
+                # и первый ответ после паузы ждал загрузку
                 "keep_alive": -1,
                 "think": False,
                 "options": {"temperature": 0.8, "num_predict": 120},
@@ -500,15 +506,19 @@ class Speaker:
 
 
 class SileroSpeaker:
-    """Silero TTS v4: голоса aidar, baya, kseniya, xenia, eugene. На процессоре фраза за ~0,1 с."""
+    """Silero TTS v5: голоса aidar, baya, kseniya, xenia, eugene.
 
-    URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+    Ударения и омографы модель расставляет сама.
+    """
+
+    MODEL = "v5_6_ru"
+    URL = f"https://models.silero.ai/models/tts/ru/{MODEL}.pt"
 
     def __init__(self, speaker: str):
         import torch
 
         torch.set_num_threads(int(os.getenv("SILERO_THREADS", "4")))
-        path = Path.home() / ".cache/silero/v4_ru.pt"
+        path = Path.home() / f".cache/silero/{self.MODEL}.pt"
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             torch.hub.download_url_to_file(self.URL, str(path))
@@ -536,7 +546,7 @@ class SileroSpeaker:
 
 def make_speaker() -> Speaker | SileroSpeaker:
     if os.getenv("TTS_ENGINE", "piper") == "silero":
-        return SileroSpeaker(os.getenv("SILERO_SPEAKER", "baya"))
+        return SileroSpeaker(os.getenv("SILERO_SPEAKER", "xenia"))
     return Speaker(os.getenv("PIPER_VOICE", "models/ru_RU-denis-medium.onnx"))
 
 

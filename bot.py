@@ -11,12 +11,13 @@ import json
 import logging
 import os
 import tempfile
+from pathlib import Path
 
 import aiohttp
 import discord
 from dotenv import load_dotenv
 
-from voice import ensure_cuda_libs, Pipeline, VoiceNote
+from voice import Pipeline, VoiceNote, ensure_cuda_libs
 
 load_dotenv()
 if os.getenv("WHISPER_DEVICE", "cpu") == "cuda":
@@ -73,20 +74,18 @@ async def send_voice_note(message: discord.Message, note: VoiceNote) -> None:
     form = aiohttp.FormData()
     form.add_field("payload_json", json.dumps(payload), content_type="application/json")
     form.add_field("files[0]", note.ogg, filename="voice-message.ogg", content_type="audio/ogg")
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
+    async with (
+        aiohttp.ClientSession() as session,
+        session.post(
             f"{API}/channels/{message.channel.id}/messages",
             data=form,
             headers={"Authorization": f"Bot {TOKEN}"},
-        ) as resp:
-            if resp.status >= 300:
-                body = await resp.text()
-                log.warning(
-                    "голосовое не ушло (%s): %s, шлю обычным файлом", resp.status, body[:300]
-                )
-                await message.reply(
-                    file=discord.File(fp=io.BytesIO(note.ogg), filename="reply.ogg")
-                )
+        ) as resp,
+    ):
+        if resp.status >= 300:
+            body = await resp.text()
+            log.warning("голосовое не ушло (%s): %s, шлю обычным файлом", resp.status, body[:300])
+            await message.reply(file=discord.File(fp=io.BytesIO(note.ogg), filename="reply.ogg"))
 
 
 @client.event
@@ -102,7 +101,8 @@ async def on_ready() -> None:
 async def on_message(message: discord.Message) -> None:
     if not should_answer(message):
         return
-    assert pipeline is not None
+    if pipeline is None:  # модели грузятся в main() до входа в Discord
+        raise RuntimeError("модели ещё не загружены")
     user = message.author
 
     if message.content.strip().lower() in {"!забудь", "!reset"}:
@@ -114,7 +114,7 @@ async def on_message(message: discord.Message) -> None:
         attachment = voice_attachment(message)
         if attachment:
             with tempfile.NamedTemporaryFile(
-                suffix=os.path.splitext(attachment.filename)[1] or ".ogg"
+                suffix=Path(attachment.filename).suffix or ".ogg"
             ) as f:
                 await attachment.save(f.name)
                 heard = await asyncio.to_thread(pipeline.recognizer.transcribe, f.name)
@@ -140,7 +140,7 @@ async def on_message(message: discord.Message) -> None:
 
 
 async def main() -> None:
-    global pipeline
+    global pipeline  # noqa: PLW0603 — модели грузятся один раз при запуске
     log.info("гружу модели…")
     pipeline = await asyncio.to_thread(Pipeline)
     await client.start(TOKEN)

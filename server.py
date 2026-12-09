@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from pathlib import Path
 from urllib.parse import quote
 
 from aiohttp import web
 from dotenv import load_dotenv
 
-from voice import ensure_cuda_libs, Pipeline, spend_summary
+from voice import Pipeline, ensure_cuda_libs, spend_summary
 
 load_dotenv()
 if os.getenv("WHISPER_DEVICE", "cpu") == "cuda":
@@ -24,12 +25,12 @@ if os.getenv("WHISPER_DEVICE", "cpu") == "cuda":
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("server")
 
-pipeline: Pipeline | None = None
+PIPELINE = web.AppKey("pipeline", Pipeline)
 lock = asyncio.Lock()  # модели на одной машине, ходы идут по очереди
 
 
 async def turn(request: web.Request) -> web.Response:
-    assert pipeline is not None
+    pipeline = request.app[PIPELINE]
     # история общая на голосовой канал; без channel_id разговор идёт один на один
     conversation_id = int(request.query.get("channel_id") or request.query.get("user_id", "0"))
     name = request.query.get("name", "собеседник")
@@ -45,8 +46,7 @@ async def turn(request: web.Request) -> web.Response:
             rms,
             int(np.abs(samples).max(initial=0)),
         )
-        with open("out/last_turn.raw", "wb") as f:
-            f.write(pcm)
+        Path("out/last_turn.raw").write_bytes(pcm)
     async with lock:
         heard = await asyncio.to_thread(pipeline.recognizer.transcribe_pcm, pcm)
         if len(heard) < 2:
@@ -56,16 +56,23 @@ async def turn(request: web.Request) -> web.Response:
             headers={"Content-Type": "audio/ogg", "X-Heard": quote(heard)}
         )
         await response.prepare(request)
-        await stream_turn(response, conversation_id, name, heard)
+        await stream_turn(pipeline, response, conversation_id, name, heard)
     answer = pipeline.brain.histories.get(conversation_id, [{}])[-1].get("content", "")
     log.info("ответ %s: %s", name, answer)
     return response
 
 
 async def stream_turn(
-    response: web.StreamResponse, conversation_id: int, name: str, heard: str
+    pipeline: Pipeline,
+    response: web.StreamResponse,
+    conversation_id: int,
+    name: str,
+    heard: str,
 ) -> None:
-    """Модель и синтез работают в потоке, ffmpeg на лету кодирует звук в Ogg/Opus, страницы сразу уходят боту."""
+    """Модель и синтез работают в потоке, ffmpeg на лету кодирует звук в Ogg/Opus.
+
+    Страницы Ogg сразу уходят боту.
+    """
     speed = float(os.getenv("TTS_SPEED", "1.0"))
     tempo = ["-af", f"atempo={speed}"] if speed != 1.0 else []
     ffmpeg = await asyncio.create_subprocess_exec(
@@ -126,15 +133,15 @@ async def stream_turn(
 
 
 async def forget(request: web.Request) -> web.Response:
-    assert pipeline is not None
-    pipeline.brain.forget(int(request.query.get("channel_id") or request.query.get("user_id", "0")))
+    request.app[PIPELINE].brain.forget(
+        int(request.query.get("channel_id") or request.query.get("user_id", "0"))
+    )
     return web.Response(status=204)
 
 
 async def persona(request: web.Request) -> web.Response:
     """GET показывает характер канала и список файлов, POST с текстом в теле переключает его."""
-    assert pipeline is not None
-    personas = pipeline.brain.personas
+    personas = request.app[PIPELINE].brain.personas
     conversation_id = int(request.query.get("channel_id") or request.query.get("user_id", "0"))
     if request.method == "POST":
         value = (await request.text()).strip()
@@ -152,10 +159,9 @@ async def spend(_request: web.Request) -> web.Response:
 
 
 def main() -> None:
-    global pipeline
     log.info("гружу модели…")
-    pipeline = Pipeline()
     app = web.Application(client_max_size=50 * 1024 * 1024)
+    app[PIPELINE] = Pipeline()
     app.add_routes(
         [
             web.post("/turn", turn),
