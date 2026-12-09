@@ -211,10 +211,10 @@ def spend_summary() -> str:
         day = by_day[r["time"][:10]]
         day[0] += 1
         day[1] += r["usd"]
-    lines = [f"{d}: {n} ответов, ${usd:.4f}" for d, (n, usd) in sorted(by_day.items())]
+    lines = [f"{d}: {n} ответов, ${usd:.6f}" for d, (n, usd) in sorted(by_day.items())]
     total = sum(r["usd"] for r in rows)
     today = by_day.get(date.today().isoformat(), [0, 0.0])
-    lines.append(f"Сегодня ${today[1]:.4f}, всего ${total:.4f} за {len(rows)} ответов")
+    lines.append(f"Сегодня ${today[1]:.6f}, всего ${total:.6f} за {len(rows)} ответов")
     return "\n".join(lines)
 
 
