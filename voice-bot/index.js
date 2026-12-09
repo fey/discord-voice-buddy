@@ -8,6 +8,7 @@
 //   !выйди   бот выходит
 //   !забудь  бот забывает разговор с тобой
 
+import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { Client, GatewayIntentBits, Events } from 'discord.js';
 import {
@@ -133,12 +134,28 @@ function listen(session, guild, userId) {
   });
 }
 
-async function join(message) {
-  const channel = message.member?.voice.channel;
-  if (!channel) {
-    await message.reply('Зайди в голосовой канал, и я подтянусь.');
-    return;
+// каналы, где бот сидел, переживают перезапуск: при старте он возвращается туда сам
+const CHANNELS_FILE = new URL('../out/voice-channels.json', import.meta.url);
+
+function loadChannels() {
+  try {
+    return JSON.parse(fs.readFileSync(CHANNELS_FILE, 'utf8'));
+  } catch {
+    return {};
   }
+}
+
+function saveChannel(guildId, channelId) {
+  const channels = loadChannels();
+  if (channelId) channels[guildId] = channelId;
+  else delete channels[guildId];
+  fs.mkdirSync(new URL('.', CHANNELS_FILE), { recursive: true });
+  fs.writeFileSync(CHANNELS_FILE, JSON.stringify(channels, null, 2));
+}
+
+let shuttingDown = false;
+
+async function joinChannel(channel) {
   const connection = joinVoiceChannel({
     channelId: channel.id,
     guildId: channel.guild.id,
@@ -150,18 +167,20 @@ async function join(message) {
     await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
   } catch {
     connection.destroy();
-    await message.reply('Не получилось подключиться к каналу.');
-    return;
+    return null;
   }
 
   const player = createAudioPlayer();
   connection.subscribe(player);
   const session = { connection, player, channelId: channel.id, queue: Promise.resolve() };
   sessions.set(channel.guild.id, session);
+  saveChannel(channel.guild.id, channel.id);
   connection.receiver.speaking.on('start', (userId) => listen(session, channel.guild, userId));
   connection.on(VoiceConnectionStatus.Destroyed, () => {
     sessions.delete(channel.guild.id);
     session.player.stop(true);
+    // при остановке процесса канал остаётся в файле, чтобы после запуска вернуться в него
+    if (!shuttingDown) saveChannel(channel.guild.id, null);
     log('вышел из голосового канала');
   });
   connection.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -179,8 +198,45 @@ async function join(message) {
   });
 
   log(`зашёл в «${channel.name}»`);
-  await message.reply(`Я в «${channel.name}», говори.`);
+  return session;
 }
+
+async function join(message) {
+  const channel = message.member?.voice.channel;
+  if (!channel) {
+    await message.reply('Зайди в голосовой канал, и я подтянусь.');
+    return;
+  }
+  const session = await joinChannel(channel);
+  await message.reply(session ? `Я в «${channel.name}», говори.` : 'Не получилось подключиться к каналу.');
+}
+
+async function rejoinSavedChannels(c) {
+  for (const [guildId, channelId] of Object.entries(loadChannels())) {
+    const channel = await c.channels.fetch(channelId).catch(() => null);
+    const people = channel?.members?.filter((m) => !m.user.bot).size ?? 0;
+    if (!channel?.isVoiceBased() || people === 0) {
+      // канала нет или в нём никого: возвращаться некуда
+      saveChannel(guildId, null);
+      continue;
+    }
+    log(`возвращаюсь в «${channel.name}» после перезапуска`);
+    await joinChannel(channel);
+  }
+}
+
+// при остановке процесса бот выходит из каналов сам, иначе Discord ещё долго показывает его там
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log(`получил ${signal}, выхожу из каналов`);
+  for (const { connection } of sessions.values()) connection.destroy();
+  await client.destroy();
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGHUP', () => shutdown('SIGHUP'));
 
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
@@ -202,5 +258,8 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
-client.once(Events.ClientReady, (c) => log(`вошёл как ${c.user.tag}, жду !зайди`));
+client.once(Events.ClientReady, async (c) => {
+  log(`вошёл как ${c.user.tag}, жду !зайди`);
+  await rejoinSavedChannels(c);
+});
 client.login(TOKEN);
