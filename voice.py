@@ -169,11 +169,17 @@ class Personas:
 
     def prompt(self, conversation_id: int, fallback: str) -> str:
         choice = self.current(conversation_id)
-        path = self.folder / f"{choice}.md"
-        if path.exists():
-            return path.read_text(encoding="utf-8").strip()
+        # сверяемся со списком файлов, а не строим путь из выбора: длинный текст из чата
+        # даёт «File name too long», а текст со слешем ушёл бы за пределы personas/
+        if choice in self.names():
+            return (self.folder / f"{choice}.md").read_text(encoding="utf-8").strip()
         # не имя файла, а разовый характер из чата; пустой выбор берёт PERSONA из .env
-        return choice if len(choice) > 20 else fallback
+        if not choice.strip():
+            return fallback
+        # короткое «!характер пират» — это роль, а не готовая инструкция: дописываем её до промпта
+        if len(choice) <= 40:
+            return f"Ты — {choice}. Говори и веди себя в этой роли. Отвечай коротко по-русски."
+        return choice
 
 
 @dataclass
