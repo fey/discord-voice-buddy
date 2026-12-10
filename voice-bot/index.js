@@ -35,6 +35,11 @@ const MAX_SPEECH_MS = Number(process.env.VOICE_MAX_SPEECH_MS ?? 15_000);
 const BYTES_PER_MS = (48000 * 2 * 2) / 1000; // s16le, 48 кГц, стерео
 // живая речь в логах шла с громкостью 95-1300, тихий мусор 0-30
 const MIN_RMS = Number(process.env.VOICE_MIN_RMS ?? 50);
+// реагировать ли вслух на вход и выход собеседников
+const GREET_JOIN = process.env.VOICE_GREET_JOIN !== '0';
+const GREET_LEAVE = process.env.VOICE_GREET_LEAVE === '1';
+// человек с плохой связью перезаходит по кругу: здороваемся с ним не чаще раза в минуту
+const GREET_COOLDOWN_MS = 60_000;
 
 function rms(pcm) {
   let sum = 0;
@@ -70,6 +75,14 @@ async function askBrain(channelId, userId, name, pcm) {
   if (!res.ok) throw new Error(`server.py ответил ${res.status}`);
   log(`${name}: ${decodeURIComponent(res.headers.get('x-heard') ?? '')}`);
   // ответ идёт потоком: первое предложение играет, пока модель дописывает остальные
+  return Readable.fromWeb(res.body);
+}
+
+// вход или выход собеседника: модель отвечает на событие так же, как на реплику
+async function askEvent(channelId, userId, name, kind) {
+  const url = `${SERVER}/event?channel_id=${channelId}&user_id=${userId}&name=${encodeURIComponent(name)}&kind=${kind}`;
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) throw new Error(`server.py ответил ${res.status}`);
   return Readable.fromWeb(res.body);
 }
 
@@ -296,6 +309,36 @@ async function shutdown(signal) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGHUP', () => shutdown('SIGHUP'));
+
+const lastGreet = new Map();
+
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+  const member = newState.member ?? oldState.member;
+  if (!member || member.user.bot || oldState.channelId === newState.channelId) return;
+  const session = sessions.get(newState.guild.id);
+  if (!session || session.closed || session.rejoining) return;
+  // бота могли перетащить в другой канал: сравниваем с тем, где он сейчас
+  const botChannelId = session.connection.joinConfig.channelId ?? session.channelId;
+  let kind = null;
+  if (newState.channelId === botChannelId && GREET_JOIN) kind = 'join';
+  else if (oldState.channelId === botChannelId && GREET_LEAVE) {
+    // прощаться в пустом канале не с кем
+    const left = oldState.channel?.members.filter((m) => !m.user.bot).size ?? 0;
+    if (left > 0) kind = 'leave';
+  }
+  if (!kind) return;
+  const key = `${member.id}:${kind}`;
+  if (Date.now() - (lastGreet.get(key) ?? 0) < GREET_COOLDOWN_MS) return;
+  lastGreet.set(key, Date.now());
+  const name = member.displayName;
+  log(`${name} ${kind === 'join' ? 'зашёл в канал' : 'вышел из канала'}`);
+  enqueue(session, async () => {
+    if (session.closed) return;
+    const ogg = await askEvent(session.channelId, member.id, name, kind);
+    if (session.closed) ogg.destroy();
+    else await play(session, ogg);
+  });
+});
 
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;

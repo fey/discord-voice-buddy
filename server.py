@@ -135,6 +135,28 @@ async def stream_turn(
     await response.write_eof()
 
 
+# что бот «слышит», когда кто-то заходит или выходит: модель отвечает на это как на реплику
+EVENTS = {"join": "(зашёл в голосовой канал)", "leave": "(вышел из голосового канала)"}
+
+
+async def event(request: web.Request) -> web.StreamResponse:
+    """Событие в канале (вход или выход собеседника): модель реагирует на него вслух."""
+    pipeline = request.app[PIPELINE]
+    text = EVENTS.get(request.query.get("kind", ""))
+    if text is None:
+        return web.Response(status=400, text="kind должен быть join или leave\n")
+    conversation_id = int(request.query.get("channel_id", "0"))
+    name = request.query.get("name", "собеседник")
+    async with lock:
+        log.info("%s %s", name, text)
+        response = web.StreamResponse(headers={"Content-Type": "audio/ogg"})
+        await response.prepare(request)
+        await stream_turn(pipeline, response, conversation_id, name, text)
+    answer = pipeline.brain.histories.get(conversation_id, [{}])[-1].get("content", "")
+    log.info("ответ %s: %s", name, answer)
+    return response
+
+
 async def forget(request: web.Request) -> web.Response:
     request.app[PIPELINE].brain.forget(
         int(request.query.get("channel_id") or request.query.get("user_id", "0"))
@@ -168,6 +190,7 @@ def main() -> None:
     app.add_routes(
         [
             web.post("/turn", turn),
+            web.post("/event", event),
             web.post("/forget", forget),
             web.get("/spend", spend),
             web.get("/persona", persona),
