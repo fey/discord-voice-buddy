@@ -17,7 +17,7 @@
   },
   "devDependencies": {
     "knip": "6.55.0",
-    "oxfmt": "0.82.0",
+    "oxfmt": "0.83.0",
     "oxlint": "1.97.0"
   }
 }
